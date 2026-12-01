@@ -145,11 +145,8 @@
   .order-item-total .order-item-price { font-size: 20px; }
   .customization { display: grid; gap: 6px; }
   .customization .chip { max-width: 100%; min-height: 44px; padding: 6px 10px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
-  .customization details > summary { cursor: pointer; min-height: 36px; padding-block: 7px; font-weight: 600; }
-  .customization .field { font-size: 16px; }
-  .cart-line .row { border-bottom: 0; }
-  .cart-line > .customization { padding-bottom: 10px; border-bottom: 1px solid var(--hair); }
   .order-item-note { display: block; margin-top: 2px; font-size: 13px; color: var(--muted); }
+  .removed-ingredients { color: var(--blue); overflow-wrap: anywhere; }
   .bar { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--hair); padding: 10px 16px calc(10px + var(--safe-b)); z-index: 32; }
   .bar .in { max-width: 560px; margin: 0 auto; display: flex; gap: 12px; align-items: center; }
   .item-cart-summary { max-width: 560px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 700; }
@@ -295,12 +292,14 @@ function deliveryAddressText({ street, house, apartment, details }) {
   return [DELIVERY_CITY, street, "д. " + house, apartment && "кв. " + apartment, addressPart(details)].filter(Boolean).join(", ");
 }
 const deliveryAddressTooLong = (address) => Array.from(address).length > DELIVERY_ADDRESS_MAX;
+const savedCart = store.get("cart", []);
 
 const S = {
   lang: store.get("lang", (navigator.language || "ru").startsWith("ru") ? "ru" : "en"),
   tab: "menu", section: "kitchen", query: "",
   bundled: null, menu: null, custom: [], prices: {}, stop: new Set(store.get("stop", [])), photos: store.get("photos", null) || {}, photosReady: store.get("photos", null) != null, paused: false, hours: store.get("hours", null), addons: store.get("addons", []), promos: store.get("promos", []), milkExtra: store.get("milkExtra", {}), stock: {}, extras: null,
-  cart: store.get("cart", []), session: store.get("session", null), myRef: store.get("myRef", null),
+  cart: Array.isArray(savedCart) ? savedCart.filter(line => typeof line?.id === "string").map(({ item_comment, ...line }) => line) : [],
+  session: store.get("session", null), myRef: store.get("myRef", null),
   myOrder: null, history: [], item: null, pay: null,
   checkout: { name: store.get("name", ""), comment: "", later: false, day: 0, slot: null,
     fulfillment: "pickup", address: store.get("deliveryAddress", null) || migrateDeliveryAddress(store.get("address", "")),
@@ -587,11 +586,9 @@ async function loadServer() {
 }
 
 // ── Cart ────────────────────────────────────────────────────────────────────
-const ITEM_COMMENT_LIMIT = 200;
-const itemComment = (value) => Array.from(String(value ?? "").trim()).slice(0, ITEM_COMMENT_LIMIT).join("");
 const omissionIds = (line) => Array.isArray(line.omissions) ? [...new Set(line.omissions.filter(id => typeof id === "string"))].sort() : [];
 const lineKey = (l) => JSON.stringify([l.id, l.amount, l.milk || null, l.flavor || null, l.addons || [], l.noSauce === true,
-  omissionIds(l), itemComment(l.item_comment), l.unit || null]);
+  omissionIds(l), l.unit || null]);
 const eligibleIngredients = (v) => Array.isArray(v?.removableIngredients) ? v.removableIngredients : [];
 const selectedIngredients = (v, selection) => {
   const ids = omissionIds(selection);
@@ -661,7 +658,11 @@ function resolve(l) {
 }
 function cartLineAvailable(line) {
   const variant = resolve(line)?.v;
-  return (line.unit !== "diameter" || !!variant) && available(line.id, line.flavor, variant);
+  return (line.unit !== "diameter" || !!variant) && !cartPreparationChanged(line, variant) && available(line.id, line.flavor, variant);
+}
+function cartPreparationChanged(line, variant) {
+  const ids = omissionIds(line);
+  return (line.noSauce === true && !variant?.removableSauce) || ids.length !== selectedIngredients(variant, line).length;
 }
 function draftVariant(item, draft) {
   return offeredVariants(item).find(v => v.amount === draft.size && (v.milk || null) === draft.milk) || defVariant(item);
@@ -670,8 +671,7 @@ function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
   const line = { id: item.id, amount: v.amount, milk: v.milk || null, flavor: flavor || null, quantity, addons: [...new Set(addons)].sort(),
     ...(v.unit === "diameter" ? { unit: v.unit, name: item.name } : {}),
     noSauce: selection.noSauce === true && !!v.removableSauce,
-    omissions: selectedIngredients(v, selection).map(ingredient => ingredient.id),
-    item_comment: itemComment(selection.item_comment) };
+    omissions: selectedIngredients(v, selection).map(ingredient => ingredient.id) };
   const key = lineKey(line);
   const same = S.cart.find(l => l.quantity + quantity <= 20 && lineKey(l) === key);
   if (same) same.quantity += quantity; else S.cart.push(line);
@@ -714,12 +714,12 @@ function orderLines() {
   return S.cart.map(l => {
     const r = resolve(l); if (!r) return null;
     const f = r.item.flavors?.find(f => f.id === l.flavor);
-    const omissions = selectedIngredients(r.v, l).map(ingredient => ingredient.id), comment = itemComment(l.item_comment);
+    const omissions = selectedIngredients(r.v, l).map(ingredient => ingredient.id);
     return { item_id: r.item.id, title: r.item.name.ru, amount: r.v.amount, unit: r.v.unit,
       milk: r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][0] : null, flavor_id: f?.id || null, flavor: f?.name.ru || null,
       quantity: l.quantity, price: unitPrice(l, r),
       ...(l.noSauce === true && r.v.removableSauce ? { no_sauce: true } : {}),
-      ...(omissions.length ? { omissions } : {}), ...(comment ? { item_comment: comment } : {}),
+      ...(omissions.length ? { omissions } : {}),
       addons: addonsOf(l).map(a => ({ id: a.id, name: a.name, price: a.price })) };
   }).filter(Boolean);
 }
@@ -961,33 +961,23 @@ function installHint() {
     <div><button class="link" data-act="hint">${t("Понятно", "Got it")}</button></div></div>`;
 }
 
-function renderCustomization(variant, selection, index = null) {
-  const inCart = index !== null;
-  const suffix = inCart ? String(index) : "item";
+function renderCustomization(variant, selection) {
   const selected = omissionIds(selection);
   const sauce = variant.removableSauce;
   const ingredients = eligibleIngredients(variant);
   const options = [
-    sauce ? `<button class="chip ${selection.noSauce === true ? "on" : ""}" ${inCart ? `data-cart-sauce="${index}"` : 'data-item-sauce="true"'}
+    sauce ? `<button class="chip ${selection.noSauce === true ? "on" : ""}" data-item-sauce="true"
       aria-pressed="${selection.noSauce === true}">${esc(withoutSauce(sauce.name))}</button>` : "",
     ...ingredients.map(ingredient => {
       const on = selected.includes(ingredient.id);
-      return `<button class="chip ${on ? "on" : ""}" data-omit="${esc(ingredient.id)}" data-options-for="${suffix}" aria-pressed="${on}">
+      return `<button class="chip ${on ? "on" : ""}" data-omit="${esc(ingredient.id)}" aria-pressed="${on}">
         ${esc(L(ingredient.name))}</button>`;
     }),
   ].join("");
-  const commentLabel = t("Комментарий к позиции", "Comment for this item");
-  const excluded = excludedComponents(variant, selection);
-  const nutrition = excluded.length ? portionNutrition(variant, excluded) : null;
+  if (!options) return "";
   const optionsLabel = t("Убрать из порции", "Remove from this serving");
   return `<div class="customization">
-    ${options ? `<span class="order-item-note">${optionsLabel}</span><div class="wrap" role="group" aria-label="${optionsLabel}">${options}</div>` : ""}
-    ${inCart && excluded.length ? `<span class="order-item-note">${nutrition
-      ? esc(t("На порцию", "Per serving") + " ≈ " + kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) }))
-      : t("КБЖУ для этого состава пока нет", "Nutrition for these options is unavailable")}</span>` : ""}
-    <details id="customization-${suffix}" ${itemComment(selection.item_comment) ? "open" : ""}><summary>${commentLabel}</summary>
-      <textarea class="field" id="item-comment-${suffix}" aria-label="${commentLabel}" rows="2"
-        maxlength="${ITEM_COMMENT_LIMIT}" placeholder="${t("Напишите пожелание для кухни", "Leave a note for the kitchen")}">${esc(selection.item_comment)}</textarea></details>
+    <span class="order-item-note">${optionsLabel}</span><div class="wrap" role="group" aria-label="${optionsLabel}">${options}</div>
   </div>`;
 }
 
@@ -1087,7 +1077,6 @@ function accountForm() {
     ${a.mode === "signin" && S.bot ? `<a class="btn line" href="https://t.me/${esc(S.bot)}?start=reset" target="_blank" rel="noopener">${t("Забыли пароль?", "Forgot the password?")}</a>
       <div class="note">${t("Откроется Telegram: бот DAD попросит поделиться номером и написать новый пароль. Потом войдите здесь с новым паролем.",
         "Telegram opens: the DAD bot asks you to share your phone and type the new password. Then sign in here with it.")}</div>` : ""}
-    <div class="note">${t("Один аккаунт для Android, iPhone и сайта: заказы видны на любом устройстве.", "One account for Android, iPhone and the web: your orders show on any device.")}</div>
   </div>`;
 }
 
@@ -1262,12 +1251,14 @@ function renderCart() {
     const p = unitPrice(l, r), extras = addonsOf(l);
     const details = [r.v.unit === "cut" ? cutText(r.v.amount) : r.v.unit === "diameter" ? diameterText(r.v.amount) : r.v.unit !== "pc" ? r.v.amount + " " + unit(r.v.unit) : null, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
     const ok = available(l.id, l.flavor, r.v), over = overStock().has(lineKey(l));
-    return `<div class="cart-line"><div class="row">${thumb(l.id)}<div class="info"><span class="name">${esc(L(r.item.name))}</span><span class="meta">${esc(details)}</span>
+    const removed = excludedComponents(r.v, l).map(component => L(component.name)).filter(Boolean);
+    return `<div class="row cart-line">${thumb(l.id)}<div class="info"><span class="name">${esc(L(r.item.name))}</span><span class="meta">${esc(details)}</span>
       ${extras.length ? `<span class="meta" style="color:var(--blue);font-weight:600">+ ${esc(extras.map(a => addonName(a).toLowerCase()).join(", "))}</span>` : ""}
+      ${renderRemovedIngredients(removed)}
+      ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
       ${ok ? (over ? `<span class="out">${t("Столько не осталось — уменьшите", "Not that many left — reduce it")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">${p != null ? `<span class="price">${price(p * l.quantity)}</span>` : ""}
-      <div class="qty" style="height:36px"><button data-dec="${i}" style="height:34px;width:34px">−</button><span>${l.quantity}</span><button data-inc="${i}" style="height:34px;width:34px">+</button></div></div></div>
-      ${renderCustomization(r.v, l, i)}</div>`;
+      <div class="qty" style="height:36px"><button data-dec="${i}" style="height:34px;width:34px">−</button><span>${l.quantity}</span><button data-inc="${i}" style="height:34px;width:34px">+</button></div></div></div>`;
   }).join("");
   const nutrition = cartNutrition();
   const nutritionText = nutrition ? `<p class="note">${t("КБЖУ заказа", "Order nutrition")}${nutrition.incomplete ? t(" (частично)", " (partial)") : ""} · ${nutrition.estimate ? "≈ " : ""}${esc(kbju(nutrition.total))}</p>` : "";
@@ -1324,9 +1315,11 @@ function renderCheckout() {
   const { asap, pre, all, day, slot } = checkoutSchedule(c);
   const byQr = delivery || c.sbpEarlyAccess;
   const address = delivery ? deliveryAddressText(c.address) : "";
+  const preparationChanged = S.cart.some(l => cartPreparationChanged(l, resolve(l)?.v));
   const blocked = S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0;
   const total = cartTotal();
-  const reason = blocked ? t("Уберите позиции, которых нет в наличии, или уменьшите количество.", "Remove the items that are out of stock or reduce them.")
+  const reason = preparationChanged ? t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")
+    : blocked ? t("Уберите позиции, которых нет в наличии, или уменьшите количество.", "Remove the items that are out of stock or reduce them.")
     : total == null ? t("У некоторых позиций пока нет цены — такой заказ можно сделать на кассе.", "Some items have no price yet — please order them at the counter.")
     : byQr && total <= 0 ? (delivery ? t("Для доставки нужна корзина с положительной суммой.", "Delivery requires a positive order total.")
       : t("Для заказа с нулевой суммой выберите оплату на кассе.", "Choose payment at the counter for an order with a zero total."))
@@ -1360,14 +1353,16 @@ function renderCheckout() {
   </div>`;
 }
 
+function renderRemovedIngredients(names) {
+  if (!names.length) return "";
+  return `<span class="order-item-note removed-ingredients">${t("Убрано:", "Removed:")} ${names.map(name => `<s>${esc(name)}</s>`).join(", ")}</span>`;
+}
+
 function orderItemNotes(line) {
-  const omissions = Array.isArray(line.omission_names) ? line.omission_names.map(L).filter(Boolean) : [];
-  const notes = [
-    line.no_sauce === true ? withoutSauce(line.sauce_name) : "",
-    omissions.length ? t("Убрать из порции", "Remove from this serving") + " · " + omissions.join(", ") : "",
-    itemComment(line.item_comment),
-  ];
-  return notes.filter(Boolean).map(note => `<span class="order-item-note">${esc(note)}</span>`).join("");
+  const removed = Array.isArray(line.omission_names) ? line.omission_names.map(L).filter(Boolean) : [];
+  if (line.no_sauce === true) removed.unshift(L(line.sauce_name) || t("Соус", "Sauce"));
+  const legacyNote = typeof line.item_comment === "string" ? line.item_comment.trim() : "";
+  return renderRemovedIngredients(removed) + (legacyNote ? `<span class="order-item-note">${esc(legacyNote)}</span>` : "");
 }
 
 function renderStatus() {
@@ -1604,37 +1599,16 @@ const onField = (e) => {
     if (field === "street") Object.assign(S.streetPicker, { open: e.type === "input", index: -1 });
     render();
   }
-  else if (id === "item-comment-item" && S.item) { S.item.item_comment = v; }
-  else if (id?.startsWith("item-comment-") && !S.checkout.busy) {
-    const index = Number(id.slice("item-comment-".length)), line = S.cart[index];
-    if (!line) return;
-    line.item_comment = v;
-    store.set("cart", S.cart);
-  }
 };
 document.addEventListener("input", onField);
 document.addEventListener("change", onField);
 
-function mergeCustomizedCartLine(index) {
-  const line = S.cart[index];
-  const same = S.cart.find((other, i) => i !== index && other.quantity < 20 && lineKey(other) === lineKey(line));
-  if (!same) return;
-  const moved = Math.min(20 - same.quantity, line.quantity);
-  same.quantity += moved;
-  line.quantity -= moved;
-  if (!line.quantity) S.cart.splice(index, 1);
-}
-
 function updateIngredientSelection(d) {
-  const inItem = d.itemSauce != null || d.optionsFor === "item";
-  const index = Number(d.cartSauce ?? d.optionsFor);
-  const selection = inItem ? S.item : S.cart[index];
-  if (!selection || (!inItem && S.checkout.busy)) return;
-  const item = inItem ? findItem(selection.id) : null;
-  const variant = inItem ? (item && draftVariant(item, selection)) : resolve(selection)?.v;
-  if (!variant) return;
+  const selection = S.item, item = selection && findItem(selection.id);
+  if (!item) return;
+  const variant = draftVariant(item, selection);
 
-  if (d.itemSauce != null || d.cartSauce != null) {
+  if (d.itemSauce != null) {
     if (!variant.removableSauce) return;
     selection.noSauce = selection.noSauce !== true;
   } else {
@@ -1643,10 +1617,6 @@ function updateIngredientSelection(d) {
     if (chosen.has(d.omit)) chosen.delete(d.omit);
     else chosen.add(d.omit);
     selection.omissions = [...chosen].sort();
-  }
-  if (!inItem) {
-    mergeCustomizedCartLine(index);
-    store.set("cart", S.cart);
   }
   render();
 }
@@ -1707,7 +1677,7 @@ document.addEventListener("click", async (e) => {
   if (d.size) { S.item.size = +d.size; render(); return; }
   if (d.milk) { S.item.milk = d.milk; render(); return; }
   if (d.flavor) { S.item.flavor = d.flavor; render(); return; }
-  if (d.cartSauce != null || d.itemSauce != null || d.omit != null) { updateIngredientSelection(d); return; }
+  if (d.itemSauce != null || d.omit != null) { updateIngredientSelection(d); return; }
   if (d.removeDiameter != null) {
     const i = +d.removeDiameter;
     if (!c.busy && S.cart[i]?.unit === "diameter") {
@@ -1832,7 +1802,7 @@ document.addEventListener("click", async (e) => {
     case "signout": saveSession(null); S.history = []; c.sbpEarlyAccess = false; setRef(null); render(); break;
     case "place": {
       if (c.busy || !guestPhone() || S.paused) break;
-      if (S.cart.some(l => l.unit === "diameter" && !cartLineAvailable(l))) { render(); break; }
+      if (S.cart.some(l => (l.unit === "diameter" && !cartLineAvailable(l)) || cartPreparationChanged(l, resolve(l)?.v))) { render(); break; }
       const { pre, slot } = checkoutSchedule(c);
       const delivery = isDeliveryCheckout(c), address = delivery ? deliveryAddressText(c.address) : "";
       if ((pre && !slot) || (delivery && (!address || deliveryAddressTooLong(address)))) { render(); break; }

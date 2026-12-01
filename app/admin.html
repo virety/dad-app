@@ -296,7 +296,7 @@ function render() {
 function renderLogin() {
   const l = S.login;
   return `<div class="login"><div class="logo" style="width:72px;height:72px;font-size:22px;margin:0 auto 16px">DAD</div>
-    <h1 style="text-align:center">Админка</h1><p class="sub" style="text-align:center">Для владельца, управляющих, бариста и кондитеров. Войдите с тем же аккаунтом, что и в приложении.</p>
+    <h1 style="text-align:center">Админка</h1><p class="sub" style="text-align:center">Для владельца, управляющих, бариста и кондитеров.</p>
     ${S.session && !S.role ? `<p class="error">У этого аккаунта нет прав сотрудника. Войдите другим.</p>` : ""}
     <form id="login"><label class="f">Телефон или логин</label><input class="field" id="l-text" autocomplete="username" value="${esc(l.text)}" autofocus>
     <label class="f">Пароль</label><input class="field" id="l-pass" type="password" autocomplete="current-password">
