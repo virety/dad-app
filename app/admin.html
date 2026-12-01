@@ -114,7 +114,13 @@ const store = {
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const price = (p) => p == null ? "—" : Number(p).toLocaleString("ru-RU") + " ₽";
 const cutText = (a) => a === 1 ? "целиком" : "1/" + a;
-const unitText = (u) => u === "ml" ? "мл" : u === "pc" ? "шт" : u === "cut" ? "" : "г";
+const unitText = (u) => u === "ml" ? "мл" : u === "pc" ? "шт" : u === "diameter" ? "см" : u === "cut" ? "" : "г";
+const CAKE_DIAMETERS = [18, 25];
+const CAKE_CATEGORIES = new Set(["custards", "cream-cheese"]);
+const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "raspberry-pistachio"]);
+const CASSEROLE = "c1794787945", MOCHI_CHEESE = "c1795649043";
+const cakeSizesAllowed = (section, category, id) => section === "desserts" && CAKE_CATEGORIES.has(category) && !CAKE_EXCLUSIONS.has(id);
+const cakeSizeText = (amount) => `Ø ${amount} см`;
 
 const S = {
   session: store.get("session", null), role: null, tab: store.get("adminTab", "menu"),
@@ -157,11 +163,14 @@ const rpc = (name, args) => authed("/rest/v1/rpc/" + name, { method: "POST", bod
 const upsert = (table, rows) => authed("/rest/v1/" + table, { method: "POST", body: rows, prefer: "resolution=merge-duplicates,return=minimal" });
 const enc = encodeURIComponent;
 const isAdmin = () => S.role === "admin" || S.role === "manager";
+const isPastry = () => S.role === "pastry";
 
 /** Readable text of a server error. */
 function problem(e) {
   const t = e?.message || String(e);
   if (/too_many/.test(t)) return "Не больше 3 рассылок в сутки.";
+  if (/flavor_exists/.test(t)) return "Такой вкус уже есть.";
+  if (/bad_flavor/.test(t)) return "Введите название вкуса длиной до 60 символов.";
   if (/forbidden|row-level|permission|42501/.test(t)) return "Нет прав на это действие.";
   if (/Failed to fetch|NetworkError/.test(t)) return "Нет связи с сервером.";
   const m = t.match(/"message":"([^"]+)"/);
@@ -260,6 +269,8 @@ const amounts = (item) => [...new Set(item.variants.map(v => v.amount))];
 const priceOf = (item, amount, flavor) => (flavor && S.prices[item.id + ":" + flavor]?.[amount])
   ?? S.prices[item.id]?.[amount] ?? item.variants.find(v => v.amount === amount)?.price ?? item.price ?? null;
 const isCut = (item) => item.variants.some(v => v.unit === "cut");
+const cakeSizes = (row) => cakeSizesAllowed(row.section, row.category, row.item.id) && isCut(row.item)
+  ? CAKE_DIAMETERS.filter(a => S.prices[row.item.id]?.[a] != null) : [];
 const amountText = (item, a) => { const v = item.variants.find(v => v.amount === a); return v.unit === "cut" ? cutText(a) : v.unit === "pc" ? "шт" : a + " " + unitText(v.unit); };
 
 // ── Shell ───────────────────────────────────────────────────────────────────
@@ -275,8 +286,8 @@ function render() {
   const body = { menu: renderMenu, stock: renderStock, promos: renderPromos, addons: renderAddons, hours: renderHours, stats: renderStats }[S.tab]();
   const y = window.scrollY, panel = document.querySelector(".panel")?.scrollTop;
   root.innerHTML = `<div class="layout"><nav><div class="brand"><div class="logo">DAD</div>Админка</div>
-    ${tabs.map(([id, title]) => `<button class="${S.tab === id ? "on" : ""}" data-tab="${id}">${title}</button>`).join("")}
-    <div class="who">${esc(S.session.name || S.session.email.replace(GUEST_DOMAIN, "").replace("@dad.cafe", ""))} · ${{ admin: "владелец", manager: "управляющий", staff: "бариста" }[S.role]}<br>
+    ${tabs.map(([id, title]) => `<button class="${S.tab === id ? "on" : ""}" data-tab="${id}">${isPastry() ? "Остатки" : title}</button>`).join("")}
+    <div class="who">${esc(S.session.name || S.session.email.replace(GUEST_DOMAIN, "").replace("@dad.cafe", ""))} · ${{ admin: "владелец", manager: "управляющий", staff: "бариста", pastry: "кондитер" }[S.role]}<br>
       <button class="link" data-act="signout">Выйти</button> · <a href="./">меню гостя</a></div></nav><main>${body}</main></div>`;
   window.scrollTo(0, y);
   const p = document.querySelector(".panel"); if (p && panel) p.scrollTop = panel;
@@ -285,7 +296,7 @@ function render() {
 function renderLogin() {
   const l = S.login;
   return `<div class="login"><div class="logo" style="width:72px;height:72px;font-size:22px;margin:0 auto 16px">DAD</div>
-    <h1 style="text-align:center">Админка</h1><p class="sub" style="text-align:center">Для владельца, управляющих и бариста — тот же вход, что в приложении.</p>
+    <h1 style="text-align:center">Админка</h1><p class="sub" style="text-align:center">Для владельца, управляющих, бариста и кондитеров. Войдите с тем же аккаунтом, что и в приложении.</p>
     ${S.session && !S.role ? `<p class="error">У этого аккаунта нет прав сотрудника. Войдите другим.</p>` : ""}
     <form id="login"><label class="f">Телефон или логин</label><input class="field" id="l-text" autocomplete="username" value="${esc(l.text)}" autofocus>
     <label class="f">Пароль</label><input class="field" id="l-pass" type="password" autocomplete="current-password">
@@ -313,7 +324,8 @@ function renderMenu() {
     if (!list.length) continue;
     html += `<tr class="cat"><td colspan="4">${esc(s.title)} · ${esc(c.title)}</td></tr>` + list.map(r => {
       const it = r.item, photo = photoUrl(it.id);
-      const prices = amounts(it).map(a => `${amountText(it, a)} ${price(priceOf(it, a))}`).join(" · ");
+      const prices = [...amounts(it).map(a => `${amountText(it, a)} ${price(priceOf(it, a))}`),
+        ...cakeSizes(r).map(a => `${cakeSizeText(a)} ${price(S.prices[it.id]?.[a])}`)].join(" · ");
       const stopped = S.stop.has(it.id), left = S.stock[it.id];
       return `<tr class="click" data-edit="${esc(it.id)}"><td style="width:56px">${photo ? `<img class="thumb" src="${esc(thumbUrl(it.id))}" data-full="${esc(photo)}" loading="lazy" alt="" onerror="if(this.src!==this.dataset.full)this.src=this.dataset.full;else this.style.visibility='hidden'">` : `<div class="thumb"></div>`}</td>
         <td><b>${esc(it.name.ru)}</b>${it.hidden ? '<span class="tag w">скрыто</span>' : ""}${stopped ? '<span class="tag w">стоп</span>' : ""}${!r.bundled ? '<span class="tag">добавлено</span>' : r.edited ? '<span class="tag">изменено</span>' : ""}
@@ -357,6 +369,8 @@ function renderEditor() {
   const e = S.edit, it = e.row?.item, typed = e.typed || {};
   const v = (id, fallback) => esc(typed[id] ?? fallback ?? "");
   const secs = sections(), cats = secs.find(s => s.id === e.section)?.categories || [];
+  const diameters = cakeSizesAllowed(e.section, e.category, it?.id) && (e.simple ? e.unit === "cut" : isCut(it)) ? CAKE_DIAMETERS : [];
+  const flavors = it?.flavors || [];
   const units = e.section === "desserts" ? [["pc", "штучно / целиком"], ["cut", "порциями"]] : [["g", "граммы"], ["ml", "мл"], ["pc", "штука"]];
   // One price per portion of a cake, per size of a drink, or one for a single serving ("one").
   const priceFields = e.simple && e.unit !== "cut" ? [["one", "Цена", it && !isCut(it) ? priceOf(it, it.variants[0].amount) : ""]]
@@ -391,14 +405,20 @@ function renderEditor() {
       <label class="f">Аллергены</label><div class="chips">${Object.entries(ALLERGENS).map(([k, t]) => `<button class="chip ${e.allergens.has(k) ? "on" : ""}" data-allergen="${k}">${t}</button>`).join("")}</div>`
       : `<p class="note">У этого напитка несколько объёмов или видов молока: КБЖУ и аллергены остаются как в меню.</p>`}
     <h2>Цены, ₽</h2><div class="grid3">${priceFields.map(([a, label, p]) => `<div><label class="f">${esc(label)}</label><input class="field" type="number" min="0" id="e-price-${a}" value="${v("e-price-" + a, p)}"></div>`).join("")}</div>
+    ${diameters.length ? `<h2>Целые торты по диаметру</h2><div class="grid3">${diameters.map(a => `<div><label class="f" for="e-diameter-${a}">${cakeSizeText(a)}</label>
+      <input class="field" type="number" min="0" id="e-diameter-${a}" value="${v(`e-diameter-${a}`, S.prices[it?.id]?.[a])}"></div>`).join("")}</div>
+      <p class="note">Заполните цену, чтобы предложить этот диаметр в меню. Остаток укажите отдельно во вкладке «Остатки и стоп-лист».</p>` : ""}
     ${it && it.variants.some(x => x.milk && x.milk !== "regular") ? `<div class="grid3">${amounts(it).map(a => `<div><label class="f">${a} мл · на альт. молоке</label>
       <input class="field" type="number" min="0" id="e-alt-${a}" placeholder="как на обычном" value="${v("e-alt-" + a, S.prices[it.id + ":alt"]?.[a])}"></div>`).join("")}</div>
       <p class="note">Полная цена напитка на безлактозном, банановом, кокосовом или миндальном молоке. Пусто — как на обычном.</p>` : ""}
     <p class="note">Пусто — без цены: такую позицию гость закажет только на кассе.</p>
-    ${it?.flavors ? `<h2>${it.flavors.some(f => f.group) ? "Сорта" : "Вкусы"}: своя цена и фото</h2><p class="note">Пусто — как у позиции.</p>
-      <table>${it.flavors.map(f => `<tr><td>${photoUrl(it.id + ":" + f.id) ? `<img class="thumb" src="${esc(photoUrl(it.id + ":" + f.id))}" alt="">` : `<div class="thumb"></div>`}</td><td>${esc(f.name.ru)}${f.group ? `<div class="small muted">${esc(f.group.ru)}</div>` : ""}</td>
-        ${amounts(it).map(a => `<td><input class="field" type="number" min="0" id="e-fp-${f.id}-${a}" placeholder="${amounts(it).length > 1 ? esc(amountText(it, a)) : ""}" value="${v(`e-fp-${f.id}-${a}`, S.prices[it.id + ":" + f.id]?.[a])}" style="width:96px"></td>`).join("")}
-        <td><label class="link small" style="cursor:pointer">фото<input type="file" accept="image/*" hidden data-photo="${esc(it.id + ":" + f.id)}"></label></td></tr>`).join("")}</table>` : ""}
+    ${flavors.length ? `<h2>${flavors.some(f => f.group) ? "Сорта" : "Вкусы"} с отдельной ценой и фото</h2><p class="note">Пустая цена для вкуса берётся из позиции.</p>
+      <table>${flavors.map(f => `<tr><td>${photoUrl(it.id + ":" + f.id) ? `<img class="thumb" src="${esc(photoUrl(it.id + ":" + f.id))}" alt="">` : `<div class="thumb"></div>`}</td><td>${esc(f.name.ru)}${f.group ? `<div class="small muted">${esc(f.group.ru)}</div>` : ""}</td>
+        ${amounts(it).map(a => `<td><input class="field" type="number" min="0" id="e-fp-${esc(f.id)}-${a}" placeholder="${amounts(it).length > 1 ? esc(amountText(it, a)) : ""}" value="${v(`e-fp-${f.id}-${a}`, S.prices[it.id + ":" + f.id]?.[a])}" style="width:96px"></td>`).join("")}
+        <td><label class="link small" style="cursor:pointer">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(it.id + ":" + f.id)}"></label></td></tr>`).join("")}</table>` : ""}
+    ${it?.id === MOCHI_CHEESE ? `<div class="grid2"><div><label class="f" for="e-flavor-ru">Новый вкус</label><input class="field" id="e-flavor-ru" maxlength="60" value="${v("e-flavor-ru")}"></div>
+      <div><label class="f" for="e-flavor-en">Название на английском</label><input class="field" id="e-flavor-en" maxlength="60" value="${v("e-flavor-en")}"></div></div>
+      <button class="btn line sm" style="margin-top:8px" data-act="add-flavor" ${e.busy ? "disabled" : ""}>+ Добавить вкус</button>` : ""}
     ${e.error ? `<div class="error">${esc(e.error)}</div>` : ""}
     <div class="row" style="margin-top:18px;flex-wrap:wrap"><button class="btn" data-act="save-item" ${e.busy ? "disabled" : ""}>${e.busy ? "…" : e.isNew ? "Добавить в меню" : "Сохранить"}</button>
       ${e.isNew ? `<label class="btn line">Фото…<input type="file" accept="image/*" hidden id="e-newphoto"></label>` : ""}
@@ -410,9 +430,29 @@ function renderEditor() {
     ${e.isNew ? `<p class="note">Сначала позиция будет в «Новинках» 14 дней, потом переедет в выбранную категорию.</p>` : ""}</div>`;
 }
 const loc = (ru, en, zh) => { ru = ru.trim(); return ru ? { ru, en: en.trim() || ru, ...(zh.trim() ? { zh: zh.trim() } : {}) } : null; };
+async function addMochiFlavor() {
+  const e = S.edit;
+  if (!e || e.id !== MOCHI_CHEESE || e.busy) return;
+  keepEditor();
+  const ru = (e.typed["e-flavor-ru"] || "").trim(), en = (e.typed["e-flavor-en"] || "").trim();
+  if (!ru) { e.error = "Введите название вкуса."; return render(); }
+  if (e.row.item.flavors?.some(f => f.name.ru.toLowerCase() === ru.toLowerCase())) {
+    e.error = "Такой вкус уже есть."; return render();
+  }
+  e.busy = true; e.error = null; render();
+  try {
+    await rpc("append_mochi_cheese_flavor", { p_id: "f-" + crypto.randomUUID(), p_ru: ru, p_en: en || ru, p_zh: null });
+    await loadAll();
+    e.row = catalog().find(r => r.item.id === e.id);
+    e.typed["e-flavor-ru"] = e.typed["e-flavor-en"] = "";
+    toast("Вкус добавлен. Теперь загрузите фото в его строке.");
+  } catch (error) { e.error = problem(error); }
+  e.busy = false; render();
+}
 async function saveItem() {
   keepEditor();
   const e = S.edit, it = e.row?.item, t = e.typed;
+  if (e.isNew) e.newPhoto = document.getElementById("e-newphoto")?.files?.[0] || e.newPhoto;
   e.section = t["e-section"]; e.category = t["e-category"];
   const name = loc(t["e-name-ru"], t["e-name-en"], t["e-name-zh"]);
   if (!name) { e.error = "Введите название."; return render(); }
@@ -442,7 +482,7 @@ async function saveItem() {
       variants = [{ amount, unit: e.unit, ...(nutrition ? { nutrition } : {}), ...(per100 ? { per100 } : {}), allergens, mayContain }];
     }
   }
-  const item = { ...(it || {}), id: it?.id || "c" + Math.floor(Date.now() / 1000), name, variants, price: null,
+  const item = { ...(it || {}), id: it?.id || e.id || "c" + Math.floor(Date.now() / 1000), name, variants, price: null,
     description: loc(t["e-desc-ru"], t["e-desc-en"], t["e-desc-zh"]), ingredients: loc(t["e-ingr-ru"], t["e-ingr-en"], "") };
   for (const k of ["description", "ingredients"]) if (!item[k]) delete item[k];
   delete item.price;
@@ -450,6 +490,9 @@ async function saveItem() {
   const priceRows = [], drop = [];
   const setPrice = (id, a, raw) => { const p = parseInt(raw); if (raw !== undefined && raw !== "" && !isNaN(p)) priceRows.push({ item_id: id, amount: a, price: p }); else if (raw === "") drop.push([id, a]); };
   for (const a of amounts(item)) setPrice(item.id, a, e.simple && e.unit !== "cut" ? t["e-price-one"] : t["e-price-" + a]);
+  if (cakeSizesAllowed(e.section, e.category, item.id) && isCut(item)) {
+    for (const a of CAKE_DIAMETERS) setPrice(item.id, a, t[`e-diameter-${a}`]);
+  }
   // The price on another milk, per size («cappuccino:alt»).
   for (const a of amounts(item)) {
     const raw = t["e-alt-" + a]; if (raw === undefined) continue;
@@ -462,12 +505,16 @@ async function saveItem() {
   e.busy = true; e.error = null; render();
   try {
     const row = { id: item.id, section_id: e.section, category_id: e.category, item };
-    if (e.isNew) await authed("/rest/v1/menu_items", { method: "POST", body: [row], prefer: "return=minimal" });
-    else await upsert("menu_items", [row]);
+    if (e.isNew && !e.id) {
+      await authed("/rest/v1/menu_items", { method: "POST", body: [row], prefer: "return=minimal" });
+      e.id = item.id;
+    } else await upsert("menu_items", [row]);
     if (priceRows.length) await upsert("prices", priceRows);
     for (const [id, a] of drop) if (S.prices[id]?.[a] != null || id === item.id) await authed(`/rest/v1/prices?item_id=eq.${enc(id)}&amount=eq.${a}`, { method: "DELETE" });
-    const newPhoto = document.getElementById("e-newphoto")?.files?.[0];
-    if (e.isNew && newPhoto) await uploadPhoto(item.id, newPhoto);
+    if (e.isNew && e.newPhoto) {
+      await uploadPhoto(item.id, e.newPhoto);
+      e.newPhoto = null;
+    }
     await loadAll();
     toast(e.isNew ? "Добавлено в меню" : "Сохранено");
     startEdit(item.id);
@@ -506,39 +553,49 @@ function stockText(row) {
   const w = Math.floor(row.left_units / 24), e = Math.floor((row.left_units % 24) / 3);
   return w && e ? `${w} целый и ${e}/8` : w ? `${w} ${w === 1 ? "целый" : "целых"}` : `${e}/8`;
 }
+const pastryStockRow = (row) => row.section === "desserts" || row.item.id === CASSEROLE;
+const stockEntries = (row) => {
+  const item = row.item;
+  const counted = pastryStockRow(row) ? (isCut(item) ? "cut" : "pc") : null;
+  return [
+    { title: item.name.ru, key: item.id, counted: item.flavors?.length ? null : counted },
+    ...(item.flavors || []).map(f => ({ title: "· " + f.name.ru, key: item.id + ":" + f.id, counted })),
+    ...cakeSizes(row).map(a => ({ title: "· " + cakeSizeText(a), key: item.id + ":diameter:" + a, counted: "pc" })),
+  ];
+};
 function renderStock() {
   const q = S.query.trim().toLowerCase();
-  const rows = catalog().filter(r => !r.item.hidden && (!q || r.item.name.ru.toLowerCase().includes(q)));
+  const pastry = isPastry(), columns = pastry ? 2 : 4;
+  const rows = catalog().filter(r => !r.item.hidden && (!pastry || pastryStockRow(r))
+    && (!q || [r.item.name.ru, ...(r.item.flavors || []).map(f => f.name.ru)].some(name => name.toLowerCase().includes(q))));
   const line = (title, key, counted) => {
     const left = S.stock[key], on = !S.stop.has(key);
     return `<tr><td>${esc(title)}</td>
-      <td><button class="switch ${on ? "on" : ""}" data-stop="${esc(key)}" title="${on ? "В наличии" : "В стоп-листе"}"></button></td>
-      <td class="small ${on ? "" : "warn"}">${on ? "в наличии" : "стоп-лист"}</td>
+      ${pastry ? "" : `<td><button class="switch ${on ? "on" : ""}" data-stop="${esc(key)}" title="${on ? "В наличии" : "В стоп-листе"}"></button></td>
+      <td class="small ${on ? "" : "warn"}">${on ? "в наличии" : "стоп-лист"}</td>`}
       <td>${counted ? `<div class="row">${counted === "cut"
         ? `<input class="field" type="number" min="0" style="width:70px" id="w-${esc(key)}" value="${left ? Math.floor(left.left_units / 24) : ""}" placeholder="целых"> целых +
            <input class="field" type="number" min="0" max="7" style="width:64px" id="e8-${esc(key)}" value="${left ? Math.floor((left.left_units % 24) / 3) : ""}" placeholder="0"> × 1/8`
         : `<input class="field" type="number" min="0" style="width:80px" id="w-${esc(key)}" value="${left ? left.left_units : ""}" placeholder="шт"> шт`}
         <button class="btn sm" data-count="${esc(key)}" data-cut="${counted === "cut" ? 1 : 0}">OK</button>
-        ${left ? `<button class="link small" data-uncount="${esc(key)}">не считать</button>` : ""}
+        ${left && !pastry ? `<button class="link small" data-uncount="${esc(key)}">не считать</button>` : ""}
         ${left ? `<span class="small ${left.left_units ? "" : "warn"}">сейчас: ${left.left_units ? stockText(left) : "закончилось"}</span>` : ""}</div>` : ""}</td></tr>`;
   };
   let html = "";
   for (const s of sections()) for (const c of s.categories) {
     const list = rows.filter(r => r.section === s.id && r.category === c.id);
     if (!list.length) continue;
-    html += `<tr class="cat"><td colspan="4">${esc(s.title)} · ${esc(c.title)}</td></tr>`;
+    html += `<tr class="cat"><td colspan="${columns}">${esc(s.title)} · ${esc(c.title)}</td></tr>`;
     for (const r of list) {
-      const counted = s.id === "desserts" ? (isCut(r.item) ? "cut" : "pc") : null;
-      html += line(r.item.name.ru, r.item.id, r.item.flavors ? null : counted);
-      for (const f of r.item.flavors || []) html += line("   · " + f.name.ru, r.item.id + ":" + f.id, counted);
+      for (const { title, key, counted } of stockEntries(r)) html += line(title, key, counted);
     }
   }
-  return `<h1>Остатки и стоп-лист</h1><p class="sub">Утром введите, сколько десертов на витрине: заказы будут списывать сами, на нуле позиция пропадёт у гостей.</p>
-    <div class="card row" style="justify-content:space-between;margin-bottom:16px"><div><b>Приём заказов из приложения</b>
+  return `<h1>${pastry ? "Остатки" : "Остатки и стоп-лист"}</h1><p class="sub">Укажите, сколько осталось. При оформлении заказа остаток уменьшается автоматически.</p>
+    ${pastry ? "" : `<div class="card row" style="justify-content:space-between;margin-bottom:16px"><div><b>Приём заказов из приложения</b>
       <div class="small ${S.paused ? "warn" : "muted"}">${S.paused ? "На паузе, включая предзаказы" : "Самовывоз доступен зарегистрированным гостям"}</div></div>
-      <button class="switch ${S.paused ? "" : "on"}" data-act="pause" role="switch" aria-checked="${!S.paused}" aria-label="Приём заказов из приложения"></button></div>
+      <button class="switch ${S.paused ? "" : "on"}" data-act="pause" role="switch" aria-checked="${!S.paused}" aria-label="Приём заказов из приложения"></button></div>`}
     <input class="field" id="q" placeholder="Поиск по меню" value="${esc(S.query)}" style="max-width:360px;margin-bottom:12px">
-    <table><thead><tr><th>Позиция</th><th></th><th></th><th>Остаток (десерты)</th></tr></thead><tbody>${html}</tbody></table>`;
+    <table><thead><tr><th>Позиция</th>${pastry ? "" : "<th></th><th></th>"}<th>Остаток</th></tr></thead><tbody>${html}</tbody></table>`;
 }
 
 // ── Promotions and messages ─────────────────────────────────────────────────
@@ -655,13 +712,17 @@ async function loadAudience() {
 const vlTime = (local) => new Date(local + ":00+10:00").toISOString();
 
 // ── Add-ons ─────────────────────────────────────────────────────────────────
+const ADDON_GROUPS = [["Сироп", "Сиропы"], ["Другие добавки", "Другие добавки"]];
+const addonGroup = (kind) => ["сироп", "сиропы", "syrup", "syrups"].includes(kind.trim().toLowerCase().split(/\s+/, 1)[0])
+  ? "Сироп" : "Другие добавки";
 function renderAddons() {
   const a = S.addon;
-  const kinds = [...new Set(S.addons.map(x => x.kind))].sort();
-  return `<h1>Добавки</h1><p class="sub">Сиропы, варенье, специи к напиткам. Гость выбирает их на странице напитка.</p>
+  const groups = ADDON_GROUPS.map(([kind, title]) => ({ title, items: S.addons.filter(x => addonGroup(x.kind) === kind)
+    .sort((x, y) => x.name.localeCompare(y.name, "ru")) })).filter(group => group.items.length);
+  return `<h1>Добавки</h1>
     <div class="split"><div><button class="btn" data-act="new-addon">+ Новая добавка</button>
       <table style="margin-top:12px"><thead><tr><th>Добавка</th><th>Цена</th><th>Где</th></tr></thead><tbody>
-      ${kinds.map(k => `<tr class="cat"><td colspan="3">${esc(k)}</td></tr>` + S.addons.filter(x => x.kind === k).map(x => `<tr class="click" data-addon="${esc(x.id)}">
+      ${groups.map(group => `<tr class="cat"><td colspan="3">${group.title}</td></tr>` + group.items.map(x => `<tr class="click" data-addon="${esc(x.id)}">
         <td><b>${esc(x.name)}</b>${x.hidden ? '<span class="tag w">нет в наличии</span>' : ""}<div class="small muted">${esc(x.name_en || "")}</div></td>
         <td>${x.price ? "+" + price(x.price) : "бесплатно"}</td><td class="small">${esc(targetsText(x.targets))}</td></tr>`).join("")).join("")
         || `<tr><td colspan="3" class="muted">Пока пусто.</td></tr>`}</tbody></table></div>
@@ -669,13 +730,12 @@ function renderAddons() {
 }
 function renderAddonEditor() {
   const a = S.addon, t = a.typed || {}, v = (id, f) => esc(t[id] ?? f ?? "");
-  const kinds = [...new Set(["Сироп", "Варенье", "Специи", "Топпинг", "Молоко", ...S.addons.map(x => x.kind)])];
+  const group = addonGroup(a.kind);
   return `<div class="panel"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${a.id ? "Добавка" : "Новая добавка"}</h2><button class="link" data-act="close-addon">Закрыть</button></div>
     <label class="f">Название *</label><input class="field" id="a-name" value="${v("a-name", a.name)}">
     <label class="f">English · переводится сам</label><input class="field" id="a-name-en" value="${v("a-name-en", a.name_en)}">
-    <label class="f">Группа</label><div class="chips">${kinds.map(k => `<button class="chip ${(t["a-kind"] ?? a.kind) === k ? "on" : ""}" data-kind="${esc(k)}">${esc(k)}</button>`).join("")}</div>
-    <input class="field" id="a-kind" value="${v("a-kind", a.kind)}" style="margin-top:6px" placeholder="Своя группа">
-    <label class="f">Цена, ₽ (0 — бесплатно)</label><input class="field" id="a-price" type="number" min="0" value="${v("a-price", a.price)}" style="max-width:160px">
+    <label class="f">Группа</label><div class="chips">${ADDON_GROUPS.map(([kind, title]) => `<button class="chip ${group === kind ? "on" : ""}" data-kind="${kind}" aria-pressed="${group === kind}">${title}</button>`).join("")}</div>
+    <label class="f" for="a-price">Цена, ₽ (0 — бесплатно)</label><input class="field" id="a-price" type="number" min="0" max="10000" step="1" value="${v("a-price", a.price)}" style="max-width:160px">
     <h2>Где предлагать</h2><p class="note">Целая категория или отдельные напитки. В выбранной категории снимите отметку с напитков, к которым добавка не идёт (эспрессо, ристретто).</p>
     ${targetPicker(a.targets, "bar")}
     <div style="margin-top:10px"><button class="chip ${a.hidden ? "on" : ""}" data-act="addon-hidden">Нет в наличии</button></div>
@@ -685,10 +745,14 @@ function renderAddonEditor() {
 async function saveAddon() {
   keepForm(S.addon, "a-");
   const a = S.addon, t = a.typed;
-  const row = { name: t["a-name"].trim().slice(0, 60), name_en: t["a-name-en"].trim().slice(0, 60) || null, kind: t["a-kind"].trim().slice(0, 30),
-    price: parseInt(t["a-price"]) || 0, targets: a.targets, hidden: a.hidden };
+  const cost = t["a-price"].trim();
+  if (document.getElementById("a-price")?.validity?.badInput || !/^\d*$/.test(cost) || Number(cost) > 10000) {
+    a.error = "Укажите цену от 0 до 10 000 ₽."; return render();
+  }
+  const row = { name: t["a-name"].trim().slice(0, 60), name_en: t["a-name-en"].trim().slice(0, 60) || null, kind: a.kind,
+    price: Number(cost), targets: a.targets, hidden: a.hidden };
   if (a.id) row.id = a.id;
-  if (!row.name || !row.kind) { a.error = "Заполните название и группу."; return render(); }
+  if (!row.name) { a.error = "Укажите название."; return render(); }
   try { await upsert("addons", [row]); await loadAll(); S.addon = null; toast("Сохранено"); } catch (e) { a.error = problem(e); }
   render();
 }
@@ -731,7 +795,8 @@ async function loadStats() {
 function itemName(l) {
   const r = catalog().find(r => r.item.id === l.item_id), it = r?.item;
   const flavor = l.flavor_id && (it?.flavors?.find(f => f.id === l.flavor_id)?.name.ru || l.flavor);
-  return (it?.name.ru || l.title) + (flavor ? " · " + flavor : "") + (l.unit === "cut" ? ` (${cutText(l.amount)})` : "");
+  return (it?.name.ru || l.title) + (flavor ? " · " + flavor : "")
+    + (l.unit === "cut" ? ` (${cutText(l.amount)})` : l.unit === "diameter" ? ` (${cakeSizeText(l.amount)})` : "");
 }
 function bars(title, rows) {
   if (!rows.length) return "";
@@ -819,11 +884,13 @@ document.addEventListener("input", (ev) => {
   if (ev.target.id === "b-text") S.broadcastText = ev.target.value;
 });
 document.addEventListener("change", async (ev) => {
+  if (!isAdmin()) return;
   const d = ev.target.dataset;
+  if (ev.target.id === "e-newphoto" && S.edit?.isNew) S.edit.newPhoto = ev.target.files?.[0] || null;
   if (ev.target.id === "e-section") { keepEditor(); S.edit.section = ev.target.value; S.edit.category = "";
     if (S.edit.typed) S.edit.typed["e-category"] = "";
     if (S.edit.isNew) S.edit.unit = ev.target.value === "desserts" ? "pc" : "g"; render(); }
-  if (ev.target.id === "e-category") { keepEditor(); S.edit.category = ev.target.value; }
+  if (ev.target.id === "e-category") { keepEditor(); S.edit.category = ev.target.value; render(); }
   if (d.newbadge) {
     // In «Новинки» = added less than 14 days ago; taking it out dates it back, putting it in dates it today.
     try {
@@ -845,6 +912,7 @@ document.addEventListener("click", async (ev) => {
   const el = ev.target.closest("[data-tab],[data-act],[data-unplan],[data-edit],[data-unit],[data-portion],[data-allergen],[data-stop],[data-count],[data-uncount],[data-promo],[data-addon],[data-target],[data-expand],[data-day],[data-kind],[data-period]");
   if (!el) return;
   const d = el.dataset;
+  if (isPastry() && d.tab !== "stock" && !d.count && d.act !== "signout") return;
   if (d.tab) { S.tab = d.tab; store.set("adminTab", d.tab); S.query = ""; render();
     if (d.tab === "stats" && !S.stats) loadStats();
     if (d.tab === "promos") loadAudience();
@@ -862,7 +930,11 @@ document.addEventListener("click", async (ev) => {
     return render();
   }
   if (d.count) {
-    const key = d.count, cut = d.cut === "1", w = parseInt(val("w-" + key)) || 0, e8 = Math.min(7, parseInt(val("e8-" + key)) || 0);
+    const key = d.count;
+    const entry = isPastry() && catalog().filter(r => !r.item.hidden && pastryStockRow(r)).flatMap(stockEntries).find(r => r.key === key && r.counted);
+    if (isPastry() && !entry) return;
+    const cut = entry ? entry.counted === "cut" : d.cut === "1";
+    const w = Math.max(0, parseInt(val("w-" + key)) || 0), e8 = Math.max(0, Math.min(7, parseInt(val("e8-" + key)) || 0));
     try { await upsert("stock", [{ item_id: key, cut, left_units: cut ? w * 24 + e8 * 3 : w }]); await loadAll(); toast("Остаток сохранён"); } catch (e) { toast(problem(e)); }
     return render();
   }
@@ -880,13 +952,16 @@ document.addEventListener("click", async (ev) => {
   }
   if (d.expand) { keepForm(S.tab === "promos" ? S.promo : S.addon, S.tab === "promos" ? "p-" : "a-"); (S.expanded ||= new Set()).add(d.expand); return render(); }
   if (d.day) { keepForm(S.promo, "p-"); const n = +d.day; S.promo.days = S.promo.days.includes(n) ? S.promo.days.filter(x => x !== n) : [...S.promo.days, n]; return render(); }
-  if (d.kind) { keepForm(S.addon, "a-"); S.addon.typed["a-kind"] = d.kind; return render(); }
+  if (d.kind && S.addon && ADDON_GROUPS.some(([kind]) => kind === d.kind)) {
+    keepForm(S.addon, "a-"); S.addon.kind = d.kind; return render();
+  }
   if (d.period) { setPeriod(d.period); return loadStats(); }
   switch (d.act) {
     case "signout": S.session = null; S.role = null; store.set("session", null); return render();
     case "new-item": startNew(); return render();
     case "close-edit": S.edit = null; return render();
     case "save-item": return saveItem();
+    case "add-flavor": return addMochiFlavor();
     case "hide": if (confirm(S.edit.row.bundled ? "Убрать позицию из меню? Её можно будет вернуть." : "Удалить позицию насовсем?")) setHidden(true); return;
     case "unhide": return setHidden(false);
     case "restore":

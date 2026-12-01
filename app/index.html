@@ -104,6 +104,8 @@
   .stack { display: flex; flex-direction: column; gap: 12px; }
   .label { font-weight: 900; font-size: 16px; text-transform: uppercase; margin: 6px 0 0; }
   .delivery-field { display: grid; gap: 5px; min-width: 0; }
+  .dessert-push { margin: 16px 0; }
+  .dessert-push .note { margin: 0; }
   .delivery-field label { font-size: 14px; font-weight: 700; }
   .delivery-parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px; }
   .street-options { max-height: 192px; overflow-y: auto; overscroll-behavior: contain;
@@ -205,6 +207,8 @@
   .install b { display: block; font-weight: 800; margin-bottom: 4px; }
   .toast { position: fixed; left: 50%; bottom: calc(90px + var(--safe-b)); transform: translateX(-50%); background: var(--blue); color: #fff; padding: 10px 18px; border-radius: 999px; font-weight: 700; font-size: 16px; z-index: 50; }
   footer { margin-top: 28px; font-size: 14px; color: var(--muted); }
+  footer details { margin-top: 8px; }
+  footer summary { cursor: pointer; }
   footer a { color: var(--muted); }
 </style>
 </head>
@@ -303,18 +307,24 @@ const S = {
     payment: store.get("payment", "card") === "cash" ? "cash" : "card", sbpEarlyAccess: false, busy: false, error: null },
   account: { mode: "signin", phone: "", name: "", password: "", busy: false, error: null, code: null, checked: null },
   streets: [], streetPicker: { open: false, index: -1 },
+  dessertPush: { registration: null, key: null, subscription: null, busy: false, issue: null, pendingItem: null },
   bot: null,  // Telegram bot that confirms phones (settings telegram_bot), once phone_check is on
 };
 const t = (ru, en) => S.lang === "ru" ? ru : en;
 const L = (x) => x ? (S.lang === "ru" ? x.ru : (x.en || x.ru)) : "";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const price = (p) => p.toLocaleString("ru-RU") + " ₽";
-const unit = (u) => u === "ml" ? t("мл", "ml") : u === "pc" ? t("шт", "pc") : t("г", "g");
+const unit = (u) => u === "ml" ? t("мл", "ml") : u === "pc" ? t("шт", "pc") : u === "diameter" ? t("см", "cm") : t("г", "g");
 // Desserts sold by the slice (unit "cut"): amount 8, 6 or 4 is that fraction of the cake, 1 is the whole cake.
 const cutText = (a) => a === 1 ? t("целиком", "whole") : "1/" + a;
+const diameterText = (a) => `Ø ${a} ${unit("diameter")}`;
+const CAKE_CATEGORIES = new Set(["custards", "cream-cheese"]);
+const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "raspberry-pistachio"]);
+const CAKE_DIAMETERS = [18, 25];
+const offeredVariants = (item) => item.variants.filter(v => v.unit !== "diameter" || v.price != null);
 const isCut = (item) => item.variants.some(v => v.unit === "cut");
 // A quarter for those: guests take it most often.
-const defVariant = (item) => item.variants.find(v => v.unit === "cut" && v.amount === 4) || item.variants[0];
+const defVariant = (item) => item.variants.find(v => v.unit === "cut" && v.amount === 4) || offeredVariants(item)[0];
 const kbju = (n) => n ? `${n.kcal} / ${fmt(n.protein)} / ${fmt(n.fat)} / ${fmt(n.carbs)}` : "";
 const fmt = (x) => (Math.round(x * 10) / 10).toLocaleString(S.lang === "ru" ? "ru-RU" : "en-US", { minimumFractionDigits: 1 });
 // 8 921…, +7 921… and 921… (ten digits, without the country code) are the same Russian number.
@@ -431,7 +441,7 @@ async function api(path, { method = "GET", body, token, prefer } = {}) {
   if (!r.ok) {
     const m = text.match(/unavailable:([\w,:-]+)/);
     const e = new ApiError(text);
-    e.code = m ? "unavailable" : (text.match(/"message":"(closed|paused|bad_time|bad_phone|delivery_preorder_only|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable)"/) || [])[1] || (r.status + "");
+    e.code = m ? "unavailable" : (text.match(/"message":"(closed|paused|bad_time|bad_phone|delivery_preorder_only|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/) || [])[1] || (r.status + "");
     if (m) e.ids = m[1].split(",");
     e.status = r.status; e.text = text;
     throw e;
@@ -488,6 +498,7 @@ function merge() {
     });
   }
   for (const c of [...custom.filter(c => !bundledItems.has(c.id)), ...moved]) {
+    if (c.item.hidden) continue;
     const s = m.sections.find(s => s.id === c.section_id);
     if (!s) continue;
     const fresh = !bundledItems.has(c.id) && isNewRow(c);
@@ -495,29 +506,57 @@ function merge() {
     if (!cat && fresh) { cat = { id: "new", title: { ru: "Новинки", en: "New" }, items: [] }; s.categories.unshift(cat); }
     (cat || s.categories[s.categories.length - 1]).items.push(c.item);
   }
-  for (const item of allItems(m)) {
+  const customCategories = new Map(custom.map(row => [row.id, row.category_id]));
+  for (const section of m.sections) for (const category of section.categories) for (const item of category.items) {
     const p = S.prices[item.id];
     if (p) for (const v of item.variants) if (p[v.amount] != null) v.price = p[v.amount];
+    const cuts = item.variants.filter(v => v.unit === "cut");
+    if (section.id !== "desserts" || !CAKE_CATEGORIES.has(customCategories.get(item.id) || category.id) || CAKE_EXCLUSIONS.has(item.id) || !cuts.length) continue;
+    const base = cuts.find(v => v.amount === 1) || cuts[0];
+    for (const amount of CAKE_DIAMETERS) {
+      if (item.variants.some(v => v.amount === amount)) continue;
+      item.variants.push({ amount, unit: "diameter", price: p?.[amount] ?? null, allergens: base.allergens, mayContain: base.mayContain });
+    }
   }
   S.menu = m;
 }
-let itemsOf = { menu: null, map: {} };
+let itemsOf = { menu: null, map: new Map() };
 const findItem = (id) => {
   if (!S.menu) return undefined;
-  if (itemsOf.menu !== S.menu) { itemsOf = { menu: S.menu, map: {} }; for (const i of allItems(S.menu)) itemsOf.map[i.id] ??= i; }
-  return itemsOf.map[id];
+  if (itemsOf.menu !== S.menu) {
+    const map = new Map();
+    for (const i of allItems(S.menu)) if (!map.has(i.id)) map.set(i.id, i);
+    itemsOf = { menu: S.menu, map };
+  }
+  return itemsOf.map.get(id);
 };
-const itemPrice = (item, v) => v.price ?? item.price ?? null;
+const safeItemId = (id) => typeof id === "string" && /^[a-z0-9][a-z0-9_-]{0,99}$/i.test(id);
+function openLinkedItem(id) {
+  if (!safeItemId(id) || S.item || S.tab !== "menu") return;
+  const item = findItem(id);
+  if (item && !item.hidden) S.item = { id: item.id };
+}
+const itemPrice = (item, v) => v.price ?? (v.unit === "diameter" ? null : item.price ?? null);
 // Stop-list by hand, and desserts counted on the counter that ran out (table stock).
-const available = (id, flavor) => !S.stop.has(id) && S.stock[id]?.left_units !== 0
-  && (!flavor || (!S.stop.has(id + ":" + flavor) && S.stock[id + ":" + flavor]?.left_units !== 0));
-const itemAvailable = (item) => available(item.id) && (!item.flavors || item.flavors.some(f => available(item.id, f.id)));
+const diameterStockKey = (id, amount) => `${id}:diameter:${amount}`;
+function available(id, flavor, variant) {
+  const flavorKey = flavor && id + ":" + flavor;
+  if (S.stop.has(id) || (flavorKey && S.stop.has(flavorKey))) return false;
+  if (variant?.unit === "diameter") {
+    const key = diameterStockKey(id, variant.amount);
+    return variant.price != null && !S.stop.has(key) && S.stock[key]?.left_units !== 0;
+  }
+  return S.stock[id]?.left_units !== 0 && (!flavorKey || S.stock[flavorKey]?.left_units !== 0);
+}
+const itemAvailable = (item) => offeredVariants(item).some(v => item.flavors?.length
+  ? item.flavors.some(f => available(item.id, f.id, v)) : available(item.id, null, v));
 // The owner's photos are remembered from the last visit; until the server's list is known the first time, an item
 // shows no photo rather than the temporary one bundled with the site (it flashed before the owner's).
 const photoUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/${S.photos[id]}` : (S.photosReady && PHOTOS.has(id) ? `photos/${id}.jpg` : null);
 // The small copy for lists (about 20 KB instead of 200): "t/<path>" next to the photo; older uploads fall back to the big one.
 const thumbUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/t/${S.photos[id]}` : (S.photosReady && PHOTOS.has(id) ? `photos/t/${id}.jpg` : null);
 let PHOTOS = new Set();
+let PHOTO_CREDITS = {};
 
 async function loadServer() {
   const [custom, prices, stop, photos, settings, addons, promos, stock] = await Promise.all([
@@ -552,7 +591,7 @@ const ITEM_COMMENT_LIMIT = 200;
 const itemComment = (value) => Array.from(String(value ?? "").trim()).slice(0, ITEM_COMMENT_LIMIT).join("");
 const omissionIds = (line) => Array.isArray(line.omissions) ? [...new Set(line.omissions.filter(id => typeof id === "string"))].sort() : [];
 const lineKey = (l) => JSON.stringify([l.id, l.amount, l.milk || null, l.flavor || null, l.addons || [], l.noSauce === true,
-  omissionIds(l), itemComment(l.item_comment)]);
+  omissionIds(l), itemComment(l.item_comment), l.unit || null]);
 const eligibleIngredients = (v) => Array.isArray(v?.removableIngredients) ? v.removableIngredients : [];
 const selectedIngredients = (v, selection) => {
   const ids = omissionIds(selection);
@@ -572,9 +611,13 @@ function itemCategory(id) {
   return categoryOf.map[id];
 }
 // "-item:<id>" leaves a drink out of a whole category (no syrup in an espresso).
+const addonGroup = (kind) => ["сироп", "сиропы", "syrup", "syrups"].includes(kind.trim().toLowerCase().split(/\s+/, 1)[0]) ? 0 : 1;
+const ADDON_GROUP_NAMES = [["Сиропы", "Syrups", "糖浆"], ["Другие добавки", "Other add-ons", "其他加料"]];
+const addonGroupTitle = (group) => ADDON_GROUP_NAMES[group][S.lang === "ru" ? 0 : S.lang === "zh" ? 2 : 1];
+const addonGroupTitles = (list) => [...new Set(list.map(a => addonGroupTitle(addonGroup(a.kind))))];
 const addonsFor = (item) => S.addons.filter(a => !a.hidden && !a.targets.includes("-item:" + item.id)
     && (a.targets.includes("item:" + item.id) || a.targets.includes("cat:" + itemCategory(item.id))))
-  .sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+  .sort((a, b) => addonGroup(a.kind) - addonGroup(b.kind) || a.name.localeCompare(b.name));
 const addonsOf = (l) => (l.addons || []).map(id => S.addons.find(a => a.id === id && !a.hidden)).filter(Boolean);
 const addonName = (a) => S.lang !== "ru" && a.name_en ? a.name_en : a.name;
 const addonPrice = (a) => a.price === 0 ? t("бесплатно", "free") : "+" + price(a.price);
@@ -599,7 +642,8 @@ function searchAddons(list, query) {
   return findAddons(list, typed, norm, words);
 }
 function findAddons(list, q, norm, words) {
-  const exact = list.filter(a => words(q).every(w => norm(a.name).includes(w) || norm(a.name_en).includes(w) || norm(a.kind).includes(w)));
+  const searchText = (a) => [a.name, a.name_en, a.kind, ...ADDON_GROUP_NAMES[addonGroup(a.kind)]].join(" ");
+  const exact = list.filter(a => words(q).every(w => norm(searchText(a)).includes(w)));
   if (exact.length) return { found: exact, similar: false };
   const dist = (a, b) => { const d = [...Array(b.length + 1).keys()];
     for (let i = 1; i <= a.length; i++) { let prev = d[0]; d[0] = i;
@@ -607,18 +651,24 @@ function findAddons(list, q, norm, words) {
     return d[b.length]; };
   const close = (q, w) => q.length < 3 ? w.startsWith(q) : w.startsWith(q.slice(0, 4)) || (w.length >= 4 && q.startsWith(w.slice(0, 4)))
     || Math.min(dist(q, w.slice(0, q.length + 1)), dist(q, w)) <= (q.length <= 5 ? 1 : 2);
-  return { found: list.filter(a => { const ns = words(a.name + " " + (a.name_en || "") + " " + a.kind); return words(q).every(w => ns.some(n => close(w, n))); }), similar: true };
+  return { found: list.filter(a => { const ns = words(searchText(a)); return words(q).every(w => ns.some(n => close(w, n))); }), similar: true };
 }
 function resolve(l) {
   const item = findItem(l.id); if (!item) return null;
-  const v = item.variants.find(v => v.amount === l.amount && (v.milk || null) === (l.milk || null));
-  return v ? { item, v } : null;
+  const v = item.variants.find(v => v.amount === l.amount && (v.milk || null) === (l.milk || null) && (!l.unit || v.unit === l.unit));
+  if (v) return { item, v };
+  return l.unit === "diameter" ? { item, v: { amount: l.amount, unit: l.unit } } : null;
+}
+function cartLineAvailable(line) {
+  const variant = resolve(line)?.v;
+  return (line.unit !== "diameter" || !!variant) && available(line.id, line.flavor, variant);
 }
 function draftVariant(item, draft) {
-  return item.variants.find(v => v.amount === draft.size && (v.milk || null) === draft.milk) || item.variants[0];
+  return offeredVariants(item).find(v => v.amount === draft.size && (v.milk || null) === draft.milk) || defVariant(item);
 }
 function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
   const line = { id: item.id, amount: v.amount, milk: v.milk || null, flavor: flavor || null, quantity, addons: [...new Set(addons)].sort(),
+    ...(v.unit === "diameter" ? { unit: v.unit, name: item.name } : {}),
     noSauce: selection.noSauce === true && !!v.removableSauce,
     omissions: selectedIngredients(v, selection).map(ingredient => ingredient.id),
     item_comment: itemComment(selection.item_comment) };
@@ -692,18 +742,20 @@ function promoHours(p) {
 }
 
 // ── What is left on the counter: pieces, or 1/24 of a whole for desserts by the slice (1/8 = 3, 1/4 = 6) ──
-const stockOf = (id, flavor) => (flavor && S.stock[id + ":" + flavor]) || S.stock[id] || null;
+const stockOf = (id, flavor, variant) => variant?.unit === "diameter" ? S.stock[diameterStockKey(id, variant.amount)] || null
+  : (flavor && S.stock[id + ":" + flavor]) || S.stock[id] || null;
 const stockUnits = (row, amount) => row.cut ? Math.ceil(24 / Math.max(amount, 1)) : 1;
 /** This many more of a portion are left, counting what is in the cart already. */
-function fits(item, amount, flavor, qty) {
-  const row = stockOf(item.id, flavor); if (!row) return true;
-  const used = S.cart.filter(l => l.id === item.id && stockOf(l.id, l.flavor) === row).reduce((s, l) => s + stockUnits(row, l.amount) * l.quantity, 0);
-  return used + stockUnits(row, amount) * qty <= row.left_units;
+function fits(item, variant, flavor, qty) {
+  const row = stockOf(item.id, flavor, variant); if (!row) return true;
+  const used = S.cart.filter(l => l.id === item.id && stockOf(l.id, l.flavor, resolve(l)?.v) === row)
+    .reduce((s, l) => s + stockUnits(row, l.amount) * l.quantity, 0);
+  return used + stockUnits(row, variant.amount) * qty <= row.left_units;
 }
 /** Cart lines that ask for more than is left. */
 function overStock() {
   const used = {};
-  return new Set(S.cart.filter(l => { const row = stockOf(l.id, l.flavor); if (!row) return false;
+  return new Set(S.cart.filter(l => { const row = stockOf(l.id, l.flavor, resolve(l)?.v); if (!row) return false;
     used[row.item_id] = (used[row.item_id] || 0) + stockUnits(row, l.amount) * l.quantity; return used[row.item_id] > row.left_units; }).map(lineKey));
 }
 function stockText(row) {
@@ -720,7 +772,8 @@ const milkExtraOf = (amount, milk) => !milk || milk === "regular" ? 0
 // The drink's own price on another milk, per size (prices «cappuccino:alt»), typed by the owner; else the general extra.
 const altPrice = (item, v) => v.milk && v.milk !== "regular" ? S.prices[item.id + ":alt"]?.[v.amount] ?? null : null;
 const milkExtra = (v, item) => item && altPrice(item, v) != null ? 0 : milkExtraOf(v.amount, v.milk);
-const basePrice = (item, v, flavor) => altPrice(item, v) ?? (flavor && S.prices[item.id + ":" + flavor]?.[v.amount]) ?? itemPrice(item, v);
+const basePrice = (item, v, flavor) => v.unit === "diameter" ? itemPrice(item, v)
+  : altPrice(item, v) ?? (flavor && S.prices[item.id + ":" + flavor]?.[v.amount]) ?? itemPrice(item, v);
 const fullSortPrice = (item, v, flavor) => { const p = basePrice(item, v, flavor); return p == null ? null : p + milkExtra(v, item); };
 const sortPrice = (item, v, flavor) => { const p = basePrice(item, v, flavor), pr = p != null && promoFor(item); return p == null ? null : (pr ? Math.round(p * (100 - pr.percent) / 100) : p) + milkExtra(v, item); };
 /** How much more this milk costs than the regular one for the size shown («+60 ₽» on the chip). */
@@ -845,7 +898,8 @@ function itemRow(item) {
   const p = from ? Math.min(...sortPrices) : bySize ? Math.min(...sizePrices) : sortPrice(item, v, null);
   const promo = ok && p != null ? promoFor(item) : null;
   const fullP = promo ? (from ? Math.min(...(item.flavors || []).map(f => fullSortPrice(item, v, f.id)).filter(x => x != null)) : fullSortPrice(item, v, null)) : null;
-  const sizes = isCut(item) ? item.variants.map(v => cutText(v.amount)).join(" · ") : [...new Set(item.variants.map(v => v.amount))].join(" / ") + " " + unit(v.unit);
+  const sizes = isCut(item) ? offeredVariants(item).map(v => v.unit === "diameter" ? diameterText(v.amount) : cutText(v.amount)).join(" · ")
+    : [...new Set(item.variants.map(v => v.amount))].join(" / ") + " " + unit(v.unit);
   const whole = isCut(item) ? item.variants.find(v => v.amount === 1) : null, wp = whole ? sortPrice(item, whole, null) : null;
   const meta = v.unit === "pc" ? "" : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
   // A short description: the first sentence of the full one on the item page.
@@ -858,6 +912,15 @@ function itemRow(item) {
 }
 function topBar(right = "") {
   return `<div class="top"><button class="lang left" data-act="lang">${S.lang.toUpperCase()}</button><div class="brand"><div class="logo">DAD</div><small>dreams and dreamers</small></div><div class="right">${right}</div></div>`;
+}
+
+function renderPhotoCredits() {
+  const credits = Object.entries(PHOTO_CREDITS).flatMap(([id, credit]) => {
+    const item = findItem(id);
+    if (!item || S.photos[id] || typeof credit?.url !== "string" || !credit.url.startsWith("https://commons.wikimedia.org/wiki/")) return [];
+    return [`<li><a href="${esc(credit.url)}" target="_blank" rel="noopener">${esc(L(item.name))}</a> · ${esc(credit.author)} · ${esc(credit.license)}</li>`];
+  });
+  return credits.length ? `<details><summary>${t("Авторы фото", "Photo credits")}</summary><ul>${credits.join("")}</ul></details>` : "";
 }
 
 function renderMenu() {
@@ -882,8 +945,8 @@ function renderMenu() {
       <div class="chips">${section.categories.filter(c => c.items.length).map(c => `<button class="chip" data-cat="${c.id}">${esc(L(c.title))}</button>`).join("")}</div>
       ${section.categories.filter(c => c.items.length).map(c => `<div class="heading" id="cat-${c.id}"><h2>${esc(L(c.title))}</h2><span>${t("Ккал / Б / Ж / У", "Kcal / P / F / C")}</span></div><div class="items">${c.items.map(itemRow).join("")}</div>`).join("")}
       ${installHint()}
-      <footer>${t("Временные фото: ", "Temporary photos: ")}<a href="https://commons.wikimedia.org" target="_blank" rel="noopener">Wikimedia Commons</a> (CC BY / CC BY-SA) ·
-        ${t("КБЖУ рассчитаны по техкартам; при аллергии уточните состав у бариста.", "Nutrition is calculated from recipe cards; if you have an allergy, please check with the barista.")}</footer>`;
+      <footer>${t("КБЖУ рассчитаны по техкартам; при аллергии уточните состав у бариста.", "Nutrition is calculated from recipe cards; if you have an allergy, please check with the barista.")}
+        ${renderPhotoCredits()}</footer>`;
   }
   return `<div class="page wide">${topBar()}${search}${body}</div>`;
 }
@@ -932,9 +995,10 @@ function renderItem() {
   const item = S.item && findItem(S.item.id);
   if (!item) return "";
   const st = S.item;
-  const sizes = [...new Set(item.variants.map(v => v.amount))];
+  const variants = offeredVariants(item), sizes = [...new Set(variants.map(v => v.amount))];
   const milks = [...new Set(item.variants.map(v => v.milk).filter(Boolean))];
   st.size ??= defVariant(item).amount; st.milk ??= defVariant(item).milk || null; st.qty ??= 1;
+  if (!sizes.includes(st.size)) st.size = defVariant(item).amount;
   // No flavor at first: the photo of all of them shows until the guest picks one.
   st.flavor ??= null;
   const v = draftVariant(item, st);
@@ -942,8 +1006,10 @@ function renderItem() {
   const excluded = excludedComponents(v, st);
   const nutrition = portionNutrition(v, excluded);
   const chosenExtra = addonsFor(item).filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
-  const enough = fits(item, v.amount, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null, left = stockOf(item.id, st.flavor);
-  const p = sortPrice(item, v, st.flavor) == null ? null : sortPrice(item, v, st.flavor) + chosenExtra, ok = itemAvailable(item) && enough && (!item.flavors || (st.flavor && available(item.id, st.flavor)));
+  const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null, left = stockOf(item.id, st.flavor, v);
+  const isAvailable = available(item.id, st.flavor, v);
+  const p = sortPrice(item, v, st.flavor) == null ? null : sortPrice(item, v, st.flavor) + chosenExtra;
+  const ok = isAvailable && enough && (!item.flavors?.length || st.flavor);
   const allSortPrices = (item.flavors || []).map(f => sortPrice(item, v, f.id)), showSortPrices = new Set(allSortPrices.filter(x => x != null)).size > 1;
   const groups = [...new Set((item.flavors || []).map(f => JSON.stringify(f.group || null)))].map(g => JSON.parse(g));
   const al = (list) => list.map(a => ALLERGENS[a][S.lang === "ru" ? 0 : 1].toLowerCase()).join(", ");
@@ -957,9 +1023,13 @@ function renderItem() {
         ${promo ? `<div class="warn" style="font-weight:800;margin-top:8px"><span class="pct">−${promo.percent}%</span> ${esc(promoTitle(promo))} · ${promoHours(promo)}</div>` : ""}
         ${left && itemAvailable(item) && left.left_units > 0 && left.left_units <= (left.cut ? 24 : 5) ? `<div class="warn" style="font-weight:700;margin-top:6px">${t("Осталось на витрине: ", "Left on the counter: ")}${stockText(left)}</div>` : ""}
         ${item.description ? `<p style="margin:10px 0 0;font-size:14px">${esc(L(item.description))}</p>` : ""}
-        ${addonsFor(item).length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc([...new Set(addonsFor(item).map(a => a.kind.toLowerCase()))].join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
+        ${addonsFor(item).length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(addonsFor(item)).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
-      ${isCut(item) ? `<div class="label">${t("Порция", "Portion")}</div><div class="wrap">${item.variants.map(c => { const cp = sortPrice(item, c, null), l = cutText(c.amount); return `<button class="chip ${c.amount === st.size ? "on" : ""}" data-size="${c.amount}" ${fits(item, c.amount, st.flavor, 1) ? "" : "disabled"}>${l[0].toUpperCase() + l.slice(1)}${cp != null ? " · " + price(cp) : ""}</button>`; }).join("")}</div>`
+      ${isCut(item) ? `<div class="label">${t("Порция", "Portion")}</div><div class="wrap">${variants.map(c => {
+        const cp = sortPrice(item, c, null), l = c.unit === "diameter" ? diameterText(c.amount) : cutText(c.amount);
+        const enabled = available(item.id, st.flavor, c) && fits(item, c, st.flavor, 1);
+        return `<button class="chip ${c.amount === st.size ? "on" : ""}" data-size="${c.amount}" ${enabled ? "" : "disabled"}>${l[0].toUpperCase() + l.slice(1)}${cp != null ? " · " + price(cp) : ""}</button>`;
+      }).join("")}</div>`
         : sizes.length > 1 ? `<div class="label">${t("Объём", "Size")}</div><div class="wrap">${sizes.map(s => `<button class="chip ${s === st.size ? "on" : ""}" data-size="${s}">${s} ${unit(item.variants[0].unit)}</button>`).join("")}</div>` : ""}
       ${addonsFor(item).length ? `<div class="label">${t("Добавки", "Add-ons")}</div>
         ${(st.addons || []).length ? `<div class="wrap">${addonsFor(item).filter(a => st.addons.includes(a.id)).map(a =>
@@ -969,7 +1039,7 @@ function renderItem() {
       ${item.flavors ? `<div class="label">${item.choice ? L(item.choice) : groups.some(Boolean) ? t("Сорт", "Tea") : t("Вкус", "Flavor")}</div>${groups.map(g =>
         (g ? `<div class="muted small" style="font-weight:700">${esc(L(g))}</div>` : "") + `<div class="wrap">${item.flavors.filter(f => JSON.stringify(f.group || null) === JSON.stringify(g)).map(f => {
           const sp = showSortPrices ? sortPrice(item, v, f.id) : null;
-          return `<button class="chip ${f.id === st.flavor ? "on" : ""}" data-flavor="${f.id}" ${available(item.id, f.id) ? "" : "disabled"}>${esc(L(f.name))}${sp != null ? " · " + price(sp) : ""}</button>`; }).join("")}</div>`).join("")}` : ""}
+          return `<button class="chip ${f.id === st.flavor ? "on" : ""}" data-flavor="${f.id}" ${available(item.id, f.id, v) ? "" : "disabled"}>${esc(L(f.name))}${sp != null ? " · " + price(sp) : ""}</button>`; }).join("")}</div>`).join("")}` : ""}
       ${renderCustomization(v, st)}
       ${nutrition ? `<div class="label">${t("Пищевая ценность", "Nutrition")}</div><div class="table">
         <div><span>${t("На порцию", "Per serving")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
@@ -987,7 +1057,7 @@ function renderItem() {
       ? `<button data-tab="order">${t("К корзине", "Go to cart")}</button>` : ""}</div>
       <div class="in"><div class="qty"><button data-act="minus">−</button><span>${st.qty}</span><button data-act="plus">+</button></div>
       <button class="btn" id="item-add" data-act="add" ${ok ? "" : "disabled"}>${item.flavors && !st.flavor ? (item.choice ? t("Выберите ", "Choose a ") + L(item.choice).toLowerCase() : groups.some(Boolean) ? t("Выберите сорт", "Choose a tea") : t("Выберите вкус", "Choose a flavor"))
-        : itemAvailable(item) && !enough ? t("Столько не осталось", "Not that many left")
+        : !isAvailable ? t("Нет в наличии", "Out of stock") : !enough ? t("Столько не осталось", "Not that many left")
           : (inCart ? t("Добавить ещё", "Add more") : t("В заказ", "Add to order")) + (p != null ? " · " + price(p * st.qty) : "")}</button></div></div>
   </div>`;
 }
@@ -1028,11 +1098,12 @@ function renderAccount() {
     <div class="stack" style="margin-top:16px"><div style="font-weight:600">${t("Вы вошли как сотрудник", "Signed in as staff")}: ${esc(S.session.email.replace("@dad.cafe", ""))}</div>
       <a class="btn" href="admin.html">${t("Открыть админку", "Open the admin")}</a>
       <button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button></div></div>`;
-  if (!phone) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1><div style="margin-top:16px">${accountForm()}</div></div>`;
+  if (!phone) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1><div style="margin-top:16px">${accountForm()}</div>${renderDessertPush()}</div>`;
   return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
     <div class="table" style="margin-top:16px"><div><span>${t("Телефон", "Phone")}</span><b>${esc(phoneText(phone))}</b></div>
       <div><span>${t("Имя", "Name")}</span><b>${esc(S.session.name)}</b></div></div>
     <button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button>
+    ${renderDessertPush()}
     <div class="heading"><h2>${t("Мои заказы", "My orders")}</h2></div>
     ${S.history.length ? S.history.map(o => {
       const when = local(new Date(o.pickup_at || o.created_at));
@@ -1043,6 +1114,111 @@ function renderAccount() {
         ${o.total != null ? `<span class="price">${price(o.total)}</span>` : ""}</div>`;
     }).join("") : `<p class="note">${t("Здесь появятся ваши заказы со всех устройств", "Your orders from every device show up here")}</p>`}
   </div>`;
+}
+
+function dessertPushNeedsHomeScreen() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent || "")
+    || (/Mac/.test(navigator.platform || "") && navigator.maxTouchPoints > 1);
+  return ios && !navigator.standalone && !matchMedia("(display-mode: standalone)").matches;
+}
+function supportsDessertPush() {
+  return window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window
+    && !dessertPushNeedsHomeScreen();
+}
+function renderDessertPush() {
+  const heading = t("Уведомления о новинках", "New dessert notifications");
+  if (dessertPushNeedsHomeScreen()) {
+    const tip = t("Добавьте DAD на экран «Домой». Затем откройте DAD с экрана «Домой» и включите уведомления в аккаунте.",
+      "Add DAD to your Home Screen. Then open it from the Home Screen and turn on notifications in Account.");
+    return `<section class="dessert-push stack"><div class="heading"><h2>${heading}</h2></div><p class="note">${tip}</p></section>`;
+  }
+  if (!supportsDessertPush()) return "";
+  const p = S.dessertPush;
+  const denied = Notification.permission === "denied" && !p.subscription;
+  const ready = p.registration && (p.key || p.subscription);
+  const action = p.subscription ? t("Отключить уведомления", "Turn off notifications")
+    : ready ? t("Включить уведомления", "Turn on notifications") : p.issue ? t("Повторить", "Try again") : "…";
+  const message = denied ? t("Разрешите уведомления DAD в настройках устройства.", "Allow notifications from DAD in your device settings.")
+    : {
+        unavailable: t("Уведомления пока недоступны.", "Notifications are temporarily unavailable."),
+        subscribe: t("Не удалось включить уведомления. Попробуйте ещё раз.", "Could not turn on notifications. Try again."),
+        unsubscribe: t("Не удалось отключить уведомления. Попробуйте ещё раз.", "Could not turn off notifications. Try again."),
+        localOnly: t("Уведомления на этом устройстве отключены.", "Notifications are off on this device."),
+      }[p.issue];
+  return `<section class="dessert-push stack"><div class="heading"><h2>${heading}</h2></div>
+    ${message ? `<p class="note" role="status">${message}</p>` : ""}
+    <button class="btn line" data-act="dessert-push" ${p.busy || denied || (!ready && !p.issue) ? "disabled" : ""}>${p.busy ? "…" : action}</button></section>`;
+}
+function updateDessertPush() {
+  const section = document.querySelector(".dessert-push");
+  if (section) section.outerHTML = renderDessertPush();
+}
+function vapidKey(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{87}$/.test(value)) return null;
+  const bytes = Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/") + "="), char => char.charCodeAt(0));
+  return bytes.length === 65 && bytes[0] === 4 ? bytes : null;
+}
+async function prepareDessertPush() {
+  const p = S.dessertPush;
+  if (!supportsDessertPush() || p.busy || (S.session && !guestPhone())) return;
+  p.busy = true; p.issue = null; updateDessertPush();
+  try {
+    const [registration, key] = await Promise.all([
+      navigator.serviceWorker.register("dessert-sw.js", { scope: "./" }),
+      rpc("dessert_web_push_key", {}).catch(() => null),
+    ]);
+    const ready = registration.active ? registration : await navigator.serviceWorker.ready;
+    if (registration.scope !== ready.scope) throw new Error("Invalid push scope");
+    p.registration = ready;
+    p.subscription = await ready.pushManager.getSubscription();
+    p.key = vapidKey(key);
+    if (!p.key && !p.subscription) p.issue = "unavailable";
+  } catch {
+    p.issue = "unavailable";
+  }
+  p.busy = false; updateDessertPush();
+}
+async function toggleDessertPush() {
+  const p = S.dessertPush;
+  if (!supportsDessertPush() || p.busy) return;
+  if (!p.registration || (!p.key && !p.subscription)) return prepareDessertPush();
+  const active = p.subscription;
+  p.busy = true; p.issue = null; updateDessertPush();
+  try {
+    if (active) {
+      const { endpoint, keys } = active.toJSON();
+      const removed = await rpc("unregister_dessert_web_push", { p_endpoint: endpoint, p_auth: keys?.auth }).catch(() => false);
+      if (!await active.unsubscribe() && await p.registration.pushManager.getSubscription()) throw new Error("Unsubscribe failed");
+      p.subscription = null;
+      if (removed !== true) p.issue = "localOnly";
+    } else {
+      // The browser prompt must be started by this click, especially on iOS.
+      const subscription = await p.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: p.key });
+      try {
+        const { endpoint, keys } = subscription.toJSON();
+        if (!endpoint || !keys?.p256dh || !keys.auth) throw new Error("Missing subscription fields");
+        const registered = await rpc("register_dessert_web_push", { p_endpoint: endpoint, p_p256dh: keys.p256dh, p_auth: keys.auth });
+        if (registered !== true) throw new Error("Registration failed");
+        p.subscription = subscription;
+      } catch (error) {
+        await subscription.unsubscribe().catch(() => false);
+        throw error;
+      }
+    }
+  } catch {
+    p.issue = active ? "unsubscribe" : "subscribe";
+  }
+  p.busy = false; updateDessertPush();
+}
+async function openDessertFromPush(id) {
+  if (!S.bundled) { S.dessertPush.pendingItem = id; return; }
+  if (safeItemId(id) && !findItem(id)) { await loadServer(); merge(); }
+  const item = safeItemId(id) && findItem(id);
+  S.item = item && !item.hidden ? { id } : null;
+  S.extras = null;
+  if (!S.item) { S.tab = "menu"; S.pay = null; }
+  render();
+  document.getElementById("sheet")?.scrollTo(0, 0);
 }
 
 /** The guest's open orders (today and later), the current one included. */
@@ -1078,11 +1254,14 @@ function renderCart() {
     <div class="empty"><div class="logo big">DAD</div><b>${t("Заказ пуст", "Your order is empty")}</b><p>${t("Добавьте позиции из меню", "Add something from the menu")}</p></div></div>`;
   const total = cartTotal();
   const lines = S.cart.map((l, i) => {
-    const r = resolve(l); if (!r) return "";
+    const r = resolve(l);
+    if (!r) return l.unit === "diameter" ? `<div class="row"><div class="info"><span class="name">${esc(L(l.name) || t("Торт", "Cake"))}</span>
+      <span class="out">${diameterText(l.amount)} · ${t("Размер недоступен", "Size unavailable")}</span></div>
+      <button class="link" data-remove-diameter="${i}">${t("Убрать", "Remove")}</button></div>` : "";
     const f = r.item.flavors?.find(f => f.id === l.flavor);
     const p = unitPrice(l, r), extras = addonsOf(l);
-    const details = [r.v.unit === "cut" ? cutText(r.v.amount) : r.v.unit !== "pc" ? r.v.amount + " " + unit(r.v.unit) : null, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
-    const ok = available(l.id, l.flavor), over = overStock().has(lineKey(l));
+    const details = [r.v.unit === "cut" ? cutText(r.v.amount) : r.v.unit === "diameter" ? diameterText(r.v.amount) : r.v.unit !== "pc" ? r.v.amount + " " + unit(r.v.unit) : null, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
+    const ok = available(l.id, l.flavor, r.v), over = overStock().has(lineKey(l));
     return `<div class="cart-line"><div class="row">${thumb(l.id)}<div class="info"><span class="name">${esc(L(r.item.name))}</span><span class="meta">${esc(details)}</span>
       ${extras.length ? `<span class="meta" style="color:var(--blue);font-weight:600">+ ${esc(extras.map(a => addonName(a).toLowerCase()).join(", "))}</span>` : ""}
       ${ok ? (over ? `<span class="out">${t("Столько не осталось — уменьшите", "Not that many left — reduce it")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
@@ -1145,7 +1324,7 @@ function renderCheckout() {
   const { asap, pre, all, day, slot } = checkoutSchedule(c);
   const byQr = delivery || c.sbpEarlyAccess;
   const address = delivery ? deliveryAddressText(c.address) : "";
-  const blocked = S.cart.some(l => !available(l.id, l.flavor)) || overStock().size > 0;
+  const blocked = S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0;
   const total = cartTotal();
   const reason = blocked ? t("Уберите позиции, которых нет в наличии, или уменьшите количество.", "Remove the items that are out of stock or reduce them.")
     : total == null ? t("У некоторых позиций пока нет цены — такой заказ можно сделать на кассе.", "Some items have no price yet — please order them at the counter.")
@@ -1226,7 +1405,7 @@ function renderStatus() {
     </div>
     ${steps}
     ${o.status === "waiting" ? "" : `<div class="order-items">${o.items.map(l => `<div class="order-item">
-      <span class="order-item-name">${l.quantity} × ${esc(l.title)}${l.unit === "cut" ? " · " + esc(cutText(l.amount)) : ""}${l.flavor ? " · " + esc(l.flavor) : ""}${l.addons?.length ? " + " + esc(l.addons.map(a => a.name.toLowerCase()).join(", ")) : ""}
+      <span class="order-item-name">${l.quantity} × ${esc(l.title)}${l.unit === "cut" ? " · " + esc(cutText(l.amount)) : l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}${l.flavor ? " · " + esc(l.flavor) : ""}${l.addons?.length ? " + " + esc(l.addons.map(a => a.name.toLowerCase()).join(", ")) : ""}
         ${orderItemNotes(l)}</span>
       ${l.price != null ? `<span class="order-item-price">${price(l.price * l.quantity)}</span>` : ""}</div>`).join("")}
       <div class="order-item order-item-total"><span class="order-item-name muted">${PAYMENTS[o.payment || "sbp"][S.lang === "ru" ? 0 : 1]}</span><b class="order-item-price">${o.total != null ? price(o.total) : ""}</b></div></div>`}
@@ -1255,7 +1434,7 @@ function renderResolve(o) {
     const cat = S.menu.sections.flatMap(s => s.categories).find(c => c.id !== "new" && c.items.some(i => i.id === line.item_id));
     return (cat?.items || []).filter(i => i.id !== line.item_id && !i.flavors && itemAvailable(i)).slice(0, 8);
   };
-  const lineText = l => `${l.quantity} × ${esc(l.title)}`;
+  const lineText = l => `${l.quantity} × ${esc(l.title)}${l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}`;
   return `<div class="stack">${o.items.map((l, i) => l.missing ? `<div class="card"><b class="warn" style="text-decoration:line-through">${lineText(l)}</b>${orderItemNotes(l)}
       <div class="small">${t("Закончилось. Заменить на:", "Ran out. Replace with:")}</div>
       <div class="wrap"><button class="chip ${S.choice[i] ? "" : "on"}" data-choice="${i}|">${t("Без замены", "No replacement")}</button>
@@ -1332,6 +1511,7 @@ const errorText = (e) => ({
   bad_time: t("Это время уже недоступно — выберите другое", "That time is no longer available — pick another"),
   delivery_preorder_only: t("Выберите время для предзаказа с доставкой.", "Choose a time for your delivery pre-order."),
   omission_unavailable: t("Состав блюда изменился. Обновите меню и проверьте позицию в заказе.", "The recipe has changed. Refresh the menu and check the item in your order."),
+  diameter_unavailable: t("Этот размер торта больше недоступен. Обновите меню и проверьте корзину.", "This cake size is no longer available. Refresh the menu and check your cart."),
   login_required: t("Войдите в аккаунт ещё раз", "Please sign in again"),
   no_price: t("У одной из позиций пока нет цены — обновите меню", "An item has no price yet — refresh the menu"),
   too_many: t("У вас уже три активных заказа. Дождитесь выдачи или отмените один из них.", "You already have three active orders. Pick up or cancel an order first."),
@@ -1364,19 +1544,19 @@ function renderExtras() {
   const v = item.variants.find(v => v.amount === st.size && (v.milk || null) === st.milk) || item.variants[0], base = sortPrice(item, v, st.flavor);
   if (x.step === "ask") return `<div class="extras"><div class="panel stack">
     <h3>${t("Добавить что-нибудь?", "Anything to add?")}</h3>
-    <div class="muted">${esc([...new Set(offered.map(a => a.kind))].join(" · "))} — ${esc(L(item.name))}</div>
+    <div class="muted">${esc(addonGroupTitles(offered).join(" · "))} — ${esc(L(item.name))}</div>
     <button class="btn" data-act="extras-none">${t("Нет, спасибо", "No, thanks")}</button>
     <button class="btn line" data-act="extras-pick">${t("Да, выбрать добавки", "Yes, choose add-ons")}</button>
     <button class="link" data-act="extras-close">${t("Отмена", "Cancel")}</button></div></div>`;
   const { found, similar } = searchAddons(offered, x.q);
   const extra = offered.filter(a => x.chosen.includes(a.id)).reduce((s, a) => s + a.price, 0);
-  const kinds = [...new Set(found.map(a => a.kind))];
+  const groups = [...new Set(found.map(a => addonGroup(a.kind)))];
   return `<div class="extras"><div class="panel tall">
     <h3>${t("Добавки", "Add-ons")}</h3>
     <input class="field" id="x-q" placeholder="${t("Найти: карамель, ваниль…", "Search: caramel, vanilla…")}" value="${esc(x.q)}" autocomplete="off">
     ${x.q.trim() && !found.length ? `<div class="warn small" style="font-weight:600">${t("Такого нет. Попробуйте другое слово.", "Nothing like that. Try another word.")}</div>`
       : similar ? `<div class="muted small" style="font-weight:600">${t("Точно такого нет — вот похожее:", "Not exactly — here is what is close:")}</div>` : ""}
-    <div class="list">${kinds.map(k => `<div class="label">${esc(k)}</div>` + found.filter(a => a.kind === k).map(a =>
+    <div class="list">${groups.map(group => `<div class="label">${addonGroupTitle(group)}</div>` + found.filter(a => addonGroup(a.kind) === group).map(a =>
       `<button class="row" data-extra="${esc(a.id)}"><span style="font-size:20px">${x.chosen.includes(a.id) ? "✓" : "○"}</span>
         <span class="info"><span class="name">${esc(addonName(a))}</span></span><span class="price" style="${a.price ? "" : "color:var(--muted)"}">${addonPrice(a)}</span></button>`).join("")).join("")}</div>
     ${x.chosen.length ? `<div class="small" style="font-weight:600">${esc(offered.filter(a => x.chosen.includes(a.id)).map(addonName).join(", "))}</div>` : ""}
@@ -1515,7 +1695,10 @@ document.addEventListener("click", async (e) => {
     if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
     if (d.tab === "order") { S.viewing = false; S.pay = null; }
     S.tab = d.tab; S.item = null; S.extras = null; render(); window.scrollTo(0, 0);
-    if (d.tab === "account") { await refreshMyOrders(); render(); }
+    if (d.tab === "account") {
+      if (!S.dessertPush.registration) void prepareDessertPush();
+      await refreshMyOrders(); render();
+    }
     return;
   }
   if (d.item) { S.item = { id: d.item }; render(); document.getElementById("sheet")?.scrollTo(0, 0); return; }
@@ -1525,6 +1708,15 @@ document.addEventListener("click", async (e) => {
   if (d.milk) { S.item.milk = d.milk; render(); return; }
   if (d.flavor) { S.item.flavor = d.flavor; render(); return; }
   if (d.cartSauce != null || d.itemSauce != null || d.omit != null) { updateIngredientSelection(d); return; }
+  if (d.removeDiameter != null) {
+    const i = +d.removeDiameter;
+    if (!c.busy && S.cart[i]?.unit === "diameter") {
+      S.cart.splice(i, 1);
+      if (!S.cart.length) c.sbpEarlyAccess = false;
+      store.set("cart", S.cart); render();
+    }
+    return;
+  }
   if (d.inc || d.dec) {
     const i = +(d.inc ?? d.dec), l = S.cart[i];
     l.quantity += d.inc ? 1 : -1;
@@ -1549,6 +1741,7 @@ document.addEventListener("click", async (e) => {
   if (d.extra && S.extras) { const c = S.extras.chosen; S.extras.chosen = c.includes(d.extra) ? c.filter(x => x !== d.extra) : [...c, d.extra]; render(); return; }
   if (d.choice) { const [i, id] = d.choice.split("|"); S.choice[i] = id || null; render(); return; }
   switch (d.act) {
+    case "dessert-push": return toggleDessertPush();
     case "lang": S.lang = S.lang === "ru" ? "en" : "ru"; store.set("lang", S.lang); render(); break;
     case "clear": S.query = ""; render(); break;
     case "hint": store.set("hintClosed", true); render(); break;
@@ -1566,7 +1759,7 @@ document.addEventListener("click", async (e) => {
       const item = st && findItem(st.id);
       if (!item || (d.act === "add" ? extras : !extras || extras.page)) break;
       const v = draftVariant(item, st);
-      if (!available(item.id, st.flavor) || (item.flavors && !st.flavor) || !fits(item, v.amount, st.flavor, st.qty)) {
+      if (!available(item.id, st.flavor, v) || (item.flavors?.length && !st.flavor) || !fits(item, v, st.flavor, st.qty)) {
         S.extras = null; render(); break;
       }
       // A drink with add-ons asks «Добавить что-нибудь?» first.
@@ -1639,6 +1832,7 @@ document.addEventListener("click", async (e) => {
     case "signout": saveSession(null); S.history = []; c.sbpEarlyAccess = false; setRef(null); render(); break;
     case "place": {
       if (c.busy || !guestPhone() || S.paused) break;
+      if (S.cart.some(l => l.unit === "diameter" && !cartLineAvailable(l))) { render(); break; }
       const { pre, slot } = checkoutSchedule(c);
       const delivery = isDeliveryCheckout(c), address = delivery ? deliveryAddressText(c.address) : "";
       if ((pre && !slot) || (delivery && (!address || deliveryAddressTooLong(address)))) { render(); break; }
@@ -1717,6 +1911,9 @@ document.addEventListener("click", async (e) => {
 
 // ── Start ───────────────────────────────────────────────────────────────────
 (async () => {
+  navigator.serviceWorker?.addEventListener("message", ({ data }) => {
+    if (data?.type === "dad-dessert-open" && (data.itemId === null || safeItemId(data.itemId))) void openDessertFromPush(data.itemId);
+  });
   render();
   fetch("delivery-streets.json").then(r => r.ok ? r.json() : []).then(rows => {
     if (!Array.isArray(rows)) return;
@@ -1729,8 +1926,10 @@ document.addEventListener("click", async (e) => {
   // Bundled photos: the kitchen's (credited) and the bar's illustrations (photos.json lists every one).
   const [menu, credits, bundled] = await Promise.all([fetch("menu.json").then(r => r.json()), fetch("photo_credits.json").then(r => r.json()).catch(() => ({})),
     fetch("photos.json").then(r => r.json()).catch(() => [])]);
-  S.bundled = menu; PHOTOS = new Set([...Object.keys(credits), ...bundled]); merge(); render();
-  await Promise.all([server, mine]); merge(); render();
+  S.bundled = menu; PHOTO_CREDITS = credits; PHOTOS = new Set([...Object.keys(credits), ...bundled]); merge(); render();
+  await Promise.all([server, mine]); merge();
+  openLinkedItem(S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
+  render();
   // Keep the order status, stop-list and prices fresh while the page is open.
   // With an order on the way: every 5 s; otherwise the history once a minute. The page is drawn again only when
   // something changed, not on every poll.
@@ -1747,7 +1946,7 @@ document.addEventListener("click", async (e) => {
     if ((showingEarlyQr && !canPayEarly(S.myOrder)) || outdatedDeliveryQr
       || (before !== after && !S.item && !S.pay && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName))) render();
   }, POLL_MS);
-  document.addEventListener("visibilitychange", async () => { if (!document.hidden) { await Promise.all([loadServer(), refreshMyOrder()]); render(); } });
+  document.addEventListener("visibilitychange", async () => { if (!document.hidden) { await Promise.all([loadServer(), refreshMyOrder()]); merge(); render(); } });
 })();
 </script>
 </body>
