@@ -44,6 +44,12 @@
   textarea.field { resize: vertical; min-height: 64px; }
   label.f { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin: 10px 0 4px; }
   .row { display: flex; gap: 12px; align-items: center; }
+  .intake-actions { flex-wrap: wrap; justify-content: space-between; }
+  .intake-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 0 12px; margin-bottom: 12px; }
+  .intake-history { list-style: none; margin: 0; padding: 0; }
+  .intake-history li { padding: 10px 0; border-bottom: 1px solid var(--hair); overflow-wrap: anywhere; }
+  .intake-history-filters .chips { margin-bottom: 8px; }
+  .intake-history-filters input { min-width: 0; min-height: 42px; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -86,6 +92,7 @@
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--blue); color: #fff; padding: 10px 18px; border-radius: 999px; font-weight: 700; z-index: 9; }
 
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } nav { position: static; height: auto; flex-direction: row; flex-wrap: wrap; } nav .who { display: none; } main { padding: 20px 16px; } .grid3 { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 760px) { nav .who.pastry { display: block; flex-basis: 100%; } }
 </style>
 </head>
 <body>
@@ -121,11 +128,14 @@ const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "r
 const CASSEROLE = "c1794787945", MOCHI_CHEESE = "c1795649043";
 const cakeSizesAllowed = (section, category, id) => section === "desserts" && CAKE_CATEGORIES.has(category) && !CAKE_EXCLUSIONS.has(id);
 const cakeSizeText = (amount) => `Ø ${amount} см`;
+const emptyPastryHistory = () => ({ query: "", from: "", to: "", rows: [], more: false, loaded: false, loading: false, request: 0 });
 
 const S = {
   session: store.get("session", null), role: null, tab: store.get("adminTab", "menu"),
   bundled: null, custom: [], prices: {}, photos: {}, stop: new Set(), stock: {}, addons: [], promos: [], hours: null, paused: false,
   query: "", edit: null, addon: null, promo: null, audience: null, stats: null, statsFrom: null, statsTo: null, credits: {},
+  intake: { data: null, error: null, busy: false, key: "", portion: 1, fields: {} },
+  pastryHistory: emptyPastryHistory(),
   login: { text: "", password: "", error: null, busy: false },
 };
 
@@ -275,19 +285,20 @@ const amountText = (item, a) => { const v = item.variants.find(v => v.amount ===
 
 // ── Shell ───────────────────────────────────────────────────────────────────
 const TABS = [
-  ["menu", "Меню и цены", true], ["stock", "Остатки и стоп-лист", false], ["promos", "Акции и рассылка", true],
+  ["menu", "Меню и цены", true], ["stock", "Остатки и стоп-лист", false], ["intake", "Передачи кондитеров", true], ["promos", "Акции и рассылка", true],
   ["addons", "Добавки", true], ["hours", "Часы работы", true], ["stats", "Статистика", "owner"],
 ];
 function render() {
   const root = document.getElementById("root");
   if (!S.session || !S.role) { root.innerHTML = renderLogin(); return; }
-  const tabs = TABS.filter(([, , need]) => need === false || (need === true && isAdmin()) || (need === "owner" && S.role === "admin"));
+  const tabs = TABS.filter(([id, , need]) => isPastry() ? id === "intake"
+    : need === false || (need === true && isAdmin()) || (need === "owner" && S.role === "admin"));
   if (!tabs.some(t => t[0] === S.tab)) S.tab = tabs[0][0];
-  const body = { menu: renderMenu, stock: renderStock, promos: renderPromos, addons: renderAddons, hours: renderHours, stats: renderStats }[S.tab]();
+  const body = { menu: renderMenu, stock: renderStock, intake: renderPastryIntake, promos: renderPromos, addons: renderAddons, hours: renderHours, stats: renderStats }[S.tab]();
   const y = window.scrollY, panel = document.querySelector(".panel")?.scrollTop;
   root.innerHTML = `<div class="layout"><nav><div class="brand"><div class="logo">DAD</div>Админка</div>
-    ${tabs.map(([id, title]) => `<button class="${S.tab === id ? "on" : ""}" data-tab="${id}">${isPastry() ? "Остатки" : title}</button>`).join("")}
-    <div class="who">${esc(S.session.name || S.session.email.replace(GUEST_DOMAIN, "").replace("@dad.cafe", ""))} · ${{ admin: "владелец", manager: "управляющий", staff: "бариста", pastry: "кондитер" }[S.role]}<br>
+    ${tabs.map(([id, title]) => `<button class="${S.tab === id ? "on" : ""}" data-tab="${id}">${isPastry() ? "Мои передачи" : title}</button>`).join("")}
+    <div class="who${isPastry() ? " pastry" : ""}">${esc(S.session.name || S.session.email.replace(GUEST_DOMAIN, "").replace("@dad.cafe", ""))} · ${{ admin: "владелец", manager: "управляющий", staff: "бариста", pastry: "кондитер" }[S.role]}<br>
       <button class="link" data-act="signout">Выйти</button> · <a href="./">меню гостя</a></div></nav><main>${body}</main></div>`;
   window.scrollTo(0, y);
   const p = document.querySelector(".panel"); if (p && panel) p.scrollTop = panel;
@@ -565,37 +576,241 @@ const stockEntries = (row) => {
 };
 function renderStock() {
   const q = S.query.trim().toLowerCase();
-  const pastry = isPastry(), columns = pastry ? 2 : 4;
-  const rows = catalog().filter(r => !r.item.hidden && (!pastry || pastryStockRow(r))
+  const rows = catalog().filter(r => !r.item.hidden
     && (!q || [r.item.name.ru, ...(r.item.flavors || []).map(f => f.name.ru)].some(name => name.toLowerCase().includes(q))));
   const line = (title, key, counted) => {
     const left = S.stock[key], on = !S.stop.has(key);
     return `<tr><td>${esc(title)}</td>
-      ${pastry ? "" : `<td><button class="switch ${on ? "on" : ""}" data-stop="${esc(key)}" title="${on ? "В наличии" : "В стоп-листе"}"></button></td>
-      <td class="small ${on ? "" : "warn"}">${on ? "в наличии" : "стоп-лист"}</td>`}
+      <td><button class="switch ${on ? "on" : ""}" data-stop="${esc(key)}" title="${on ? "В наличии" : "В стоп-листе"}"></button></td>
+      <td class="small ${on ? "" : "warn"}">${on ? "в наличии" : "стоп-лист"}</td>
       <td>${counted ? `<div class="row">${counted === "cut"
         ? `<input class="field" type="number" min="0" style="width:70px" id="w-${esc(key)}" value="${left ? Math.floor(left.left_units / 24) : ""}" placeholder="целых"> целых +
            <input class="field" type="number" min="0" max="7" style="width:64px" id="e8-${esc(key)}" value="${left ? Math.floor((left.left_units % 24) / 3) : ""}" placeholder="0"> × 1/8`
         : `<input class="field" type="number" min="0" style="width:80px" id="w-${esc(key)}" value="${left ? left.left_units : ""}" placeholder="шт"> шт`}
         <button class="btn sm" data-count="${esc(key)}" data-cut="${counted === "cut" ? 1 : 0}">OK</button>
-        ${left && !pastry ? `<button class="link small" data-uncount="${esc(key)}">не считать</button>` : ""}
+        ${left ? `<button class="link small" data-uncount="${esc(key)}">не считать</button>` : ""}
         ${left ? `<span class="small ${left.left_units ? "" : "warn"}">сейчас: ${left.left_units ? stockText(left) : "закончилось"}</span>` : ""}</div>` : ""}</td></tr>`;
   };
   let html = "";
   for (const s of sections()) for (const c of s.categories) {
     const list = rows.filter(r => r.section === s.id && r.category === c.id);
     if (!list.length) continue;
-    html += `<tr class="cat"><td colspan="${columns}">${esc(s.title)} · ${esc(c.title)}</td></tr>`;
+    html += `<tr class="cat"><td colspan="4">${esc(s.title)} · ${esc(c.title)}</td></tr>`;
     for (const r of list) {
       for (const { title, key, counted } of stockEntries(r)) html += line(title, key, counted);
     }
   }
-  return `<h1>${pastry ? "Остатки" : "Остатки и стоп-лист"}</h1><p class="sub">Укажите, сколько осталось. При оформлении заказа остаток уменьшается автоматически.</p>
-    ${pastry ? "" : `<div class="card row" style="justify-content:space-between;margin-bottom:16px"><div><b>Приём заказов из приложения</b>
+  return `<h1>Остатки и стоп-лист</h1><p class="sub">Укажите, сколько осталось. При оформлении заказа остаток уменьшается автоматически.</p>
+    <div class="card row" style="justify-content:space-between;margin-bottom:16px"><div><b>Приём заказов из приложения</b>
       <div class="small ${S.paused ? "warn" : "muted"}">${S.paused ? "На паузе, включая предзаказы" : "Самовывоз доступен зарегистрированным гостям"}</div></div>
-      <button class="switch ${S.paused ? "" : "on"}" data-act="pause" role="switch" aria-checked="${!S.paused}" aria-label="Приём заказов из приложения"></button></div>`}
+      <button class="switch ${S.paused ? "" : "on"}" data-act="pause" role="switch" aria-checked="${!S.paused}" aria-label="Приём заказов из приложения"></button></div>
     <input class="field" id="q" placeholder="Поиск по меню" value="${esc(S.query)}" style="max-width:360px;margin-bottom:12px">
-    <table><thead><tr><th>Позиция</th>${pastry ? "" : "<th></th><th></th>"}<th>Остаток</th></tr></thead><tbody>${html}</tbody></table>`;
+    <table><thead><tr><th>Позиция</th><th></th><th></th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table>`;
+}
+
+// ── Pastry handoffs ─────────────────────────────────────────────────────────
+function pastryIntakeEntries() {
+  return catalog().filter(row => !row.item.hidden && pastryStockRow(row)).flatMap(row =>
+    stockEntries(row).filter(entry => entry.counted).map(entry => ({
+      ...entry,
+      title: entry.key === row.item.id ? entry.title : `${row.item.name.ru} ${entry.title}`,
+      portions: entry.counted === "cut" ? [1, ...CUTS.filter(size => size !== 1 && row.item.variants.some(
+        variant => variant.unit === "cut" && variant.amount === size))] : [1],
+    })));
+}
+
+const intakeTime = new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Vladivostok", dateStyle: "short", timeStyle: "short" });
+const intakePortionText = (cut, portion) => !cut ? "шт." : portion === 1 ? "целый торт" : `порция 1/${portion}`;
+const intakePendingKey = () => "pastry-intake:" + S.session?.email;
+const pendingIntake = () => S.intake.pending || store.get(intakePendingKey(), null);
+
+function renderIntakeRows(transfers, showEmployee) {
+  return `<ul class="intake-history">${transfers.map(transfer => `<li>
+    <b>${esc(transfer.item_name)}</b> · ${transfer.quantity} шт.${transfer.portion === 1 ? "" : ` по 1/${transfer.portion}`}
+    <div class="small">${intakeTime.format(new Date(transfer.received_at))}${showEmployee ? ` · ${esc(transfer.employee)}` : ""}</div></li>`).join("")}</ul>`;
+}
+
+function renderPastryHistoryResults() {
+  const history = S.pastryHistory;
+  if (history.error) return `<p class="error" role="status">${esc(history.error)}</p>`;
+  const rows = history.rows.length ? renderIntakeRows(history.rows, true) : "";
+  if (history.loading || !history.loaded) return `${rows}<p role="status">Загрузка…</p>`;
+  if (!rows) return `<p role="status">Передач по этим фильтрам нет.</p>`;
+  return rows + (history.more ? `<button class="btn line" style="margin-top:12px" data-act="history-more">Показать ещё</button>` : "");
+}
+
+function renderPastryHistory() {
+  const history = S.pastryHistory;
+  return `<section><div class="row intake-actions"><h2 id="history-heading">История передач</h2><button class="btn line sm" data-act="history-refresh">Обновить</button></div>
+    <div class="intake-history-filters" aria-labelledby="history-heading">
+      <div class="chips"><button class="chip" data-history-days="1">Сегодня</button><button class="chip" data-history-days="7">7 дней</button><button class="chip" data-history-days="all">Все даты</button></div>
+      <label class="f" for="history-query">Поиск</label><input class="field" id="history-query" type="search" maxlength="120" autocomplete="off" placeholder="Название позиции или имя кондитера" value="${esc(history.query)}">
+      <div class="intake-fields"><div><label class="f" for="history-from">С даты</label><input class="field" id="history-from" type="date" value="${esc(history.from)}"></div>
+        <div><label class="f" for="history-to">По дату</label><input class="field" id="history-to" type="date" value="${esc(history.to)}"></div></div>
+    </div><div id="intake-history-results" aria-live="polite">${renderPastryHistoryResults()}</div></section>`;
+}
+
+function updatePastryHistoryResults() {
+  const results = document.getElementById("intake-history-results");
+  if (results) results.innerHTML = renderPastryHistoryResults();
+}
+
+async function loadPastryHistory(more = false) {
+  if (!isAdmin() || S.tab !== "intake") return;
+  const history = S.pastryHistory;
+  if (more && (history.loading || !history.more)) return;
+  clearTimeout(history.timer);
+  const request = ++history.request;
+  const cursor = more ? history.rows.at(-1) : null;
+  if (!more) { history.rows = []; history.more = false; }
+  history.loading = true;
+  history.error = null;
+  updatePastryHistoryResults();
+  try {
+    if (history.from && history.to && history.from > history.to) throw new Error("Дата начала должна быть не позже даты окончания.");
+    const page = await rpc("pastry_transfer_history", {
+      p_query: history.query, p_from: history.from || null, p_to: history.to || null,
+      ...(cursor ? { p_before_time: cursor.received_at, p_before_id: cursor.request_id } : {}),
+    });
+    if (history !== S.pastryHistory || request !== history.request) return;
+    history.rows = [...history.rows, ...page.transfers];
+    history.more = page.has_more;
+    history.loaded = true;
+  } catch (error) {
+    if (history !== S.pastryHistory || request !== history.request) return;
+    history.error = problem(error);
+  } finally {
+    if (history === S.pastryHistory && request === history.request) {
+      history.loading = false;
+      if (S.tab === "intake") updatePastryHistoryResults();
+    }
+  }
+}
+
+const vlDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Vladivostok", year: "numeric", month: "2-digit", day: "2-digit" });
+function selectPastryHistoryDays(days) {
+  if (!isAdmin() || S.tab !== "intake") return;
+  const today = Date.now();
+  S.pastryHistory.from = days === "all" ? "" : vlDate.format(today - (Number(days) - 1) * 86400000);
+  S.pastryHistory.to = days === "all" ? "" : vlDate.format(today);
+  document.getElementById("history-from").value = S.pastryHistory.from;
+  document.getElementById("history-to").value = S.pastryHistory.to;
+  void loadPastryHistory();
+}
+
+function renderPastryIntake() {
+  const state = S.intake, pastry = isPastry(), data = state.data;
+  const heading = `<h1>${pastry ? "Мои передачи" : "Передачи кондитеров"}</h1>`;
+  if (!data) return heading + `<p role="status">${state.error ? esc(state.error) : "Загрузка…"}</p>` +
+    (state.error ? `<button class="btn line" data-act="intake-refresh">Повторить</button>` : "");
+  const pending = pastry ? pendingIntake() : null;
+  const open = new Set(data.opening_keys);
+  const options = pastryIntakeEntries().filter(entry => pastry ? open.has(entry.key) || pending?.key === entry.key : !open.has(entry.key));
+  if (pending && !options.some(entry => entry.key === pending.key)) {
+    options.unshift({ key: pending.key, title: pending.title || pending.key, counted: pending.cut ? "cut" : "pc", portions: [pending.portion] });
+  }
+  const current = options.find(entry => entry.key === (pending?.key || state.key)) || options[0];
+  const disabled = state.busy || !!pending ? "disabled" : "";
+  const portion = current?.portions.includes(state.portion) ? state.portion : 1;
+  const form = current ? `<div class="card">
+    <label class="f" for="intake-item">Позиция</label>
+    <select class="field" id="intake-item" ${disabled}>${options.map(entry => `<option value="${esc(entry.key)}" ${entry.key === current.key ? "selected" : ""}>${esc(entry.title)}</option>`).join("")}</select>
+    <div class="intake-fields">${(pastry ? [1] : current.portions).map(size => `<div>
+      <label class="f" for="intake-count-${size}">${pastry ? "Количество, шт." : esc(intakePortionText(current.counted === "cut", size))}</label>
+      <input class="field" id="intake-count-${size}" type="number" inputmode="numeric" min="${pastry ? 1 : 0}" max="100000" step="1"
+        value="${esc(pending?.quantity ?? state.fields[size] ?? "")}" ${disabled}></div>`).join("")}
+    ${pastry && current.counted === "cut" ? `<div><label class="f" for="intake-portion">Размер</label><select class="field" id="intake-portion" ${disabled}>${current.portions.map(size =>
+      `<option value="${size}" ${(pending?.portion ?? portion) === size ? "selected" : ""}>${esc(intakePortionText(true, size))}</option>`).join("")}</select></div>` : ""}</div>
+    <button class="btn" data-act="intake-save" data-key="${esc(current.key)}" ${state.busy ? "disabled" : ""}>${state.busy ? "Сохраняем…" : pending ? "Подтвердить передачу" : pastry ? "Записать передачу" : "Сохранить начальный остаток"}</button>
+  </div>` : `<p class="note">${pastry ? "Передачи станут доступны после начального подсчёта управляющим." : "Начальные остатки всех позиций внесены."}</p>`;
+  const todayRows = data.transfers.length ? renderIntakeRows(data.transfers, false) : "<p>Сегодня передач ещё нет.</p>";
+  const history = pastry
+    ? `<div class="row intake-actions"><h2>Передачи за сегодня</h2><button class="btn line sm" data-act="intake-refresh" ${state.busy ? "disabled" : ""}>Обновить</button></div>${todayRows}`
+    : renderPastryHistory();
+  return heading + `<h2>${pastry ? "Новая передача" : "Начальные остатки"}</h2>` +
+    (pastry ? "" : `<p class="sub">Внесите фактическое количество по каждой позиции. Если ничего нет, укажите 0.</p>`) + form +
+    (state.error ? `<p class="error" role="status">${esc(state.error)}</p>` : "") +
+    history;
+}
+
+function pastryIntakeError(error) {
+  const messages = {
+    pastry_opening_required: "Управляющий ещё не внёс начальный остаток этой позиции.",
+    pastry_already_opened: "Начальный остаток уже записан. Обновите данные.",
+    pastry_stock_not_counted: "Учёт этой позиции отключён. Попросите включить его.",
+    pastry_stock_limit: "Количество превышает допустимый остаток.",
+    pastry_bad_item: "Позиция изменилась. Обновите список.",
+    pastry_bad_quantity: "Проверьте количество и размер.",
+    pastry_request_conflict: "Передача изменилась. Обновите список.",
+  };
+  const code = Object.keys(messages).find(key => error.message.includes(key));
+  return messages[code] || problem(error);
+}
+
+async function loadPastryIntake() {
+  if (S.tab !== "intake" || (!isPastry() && !isAdmin()) || S.intake.busy) return;
+  const state = S.intake;
+  state.busy = true;
+  state.error = null;
+  try { state.data = await rpc("pastry_intake_state", {}); }
+  catch (error) { state.error = pastryIntakeError(error); }
+  state.busy = false;
+  if (S.intake === state && S.tab === "intake") {
+    render();
+    if (state.data && isAdmin() && !S.pastryHistory.loaded && !S.pastryHistory.loading) void loadPastryHistory();
+  }
+}
+
+async function savePastryIntake(key) {
+  const state = S.intake, pastry = isPastry();
+  if (S.tab !== "intake" || state.busy || !state.data || (!pastry && !isAdmin())) return;
+  const entry = pastryIntakeEntries().find(entry => entry.key === key);
+  const pendingKey = intakePendingKey();
+  let pending = pastry ? pendingIntake() : null;
+  if (!entry && !pending) return;
+  const sizes = pastry ? [1] : entry.portions;
+  const values = sizes.map(size => state.fields[size] || "");
+  const cut = entry?.counted === "cut";
+  const portion = pastry && entry?.portions.includes(state.portion) ? state.portion : 1;
+  const units = sizes.reduce((total, size, i) => total + Number(values[i]) * (cut ? 24 / (pastry ? portion : size) : 1), 0);
+  const invalidInput = sizes.some(size => document.getElementById(`intake-count-${size}`)?.validity.badInput);
+  if (!pending && (invalidInput || values.every(value => value === "") || values.some(value => !/^\d*$/.test(value)) || units > 100000 || (pastry && Number(values[0]) < 1))) {
+    state.error = "Укажите количество целым числом.";
+    return render();
+  }
+  state.busy = true;
+  state.error = null;
+  try {
+    if (pastry) {
+      pending ||= { id: crypto.randomUUID(), key, title: entry.title, cut, quantity: Number(values[0]), portion };
+      state.pending = pending;
+      store.set(pendingKey, pending);
+      render();
+      await rpc("receive_pastry", { p_request_id: pending.id, p_key: pending.key, p_cut: pending.cut, p_quantity: pending.quantity, p_portion: pending.portion });
+      state.pending = null;
+      store.set(pendingKey, null);
+      if (S.intake === state) toast("Передача записана");
+    } else {
+      render();
+      await rpc("set_pastry_opening", { p_key: key, p_cut: cut, p_units: units });
+      if (S.intake === state) toast("Начальный остаток сохранён");
+    }
+    state.fields = {};
+  } catch (error) {
+    const rejected = error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429;
+    if (pastry && rejected) { state.pending = null; store.set(pendingKey, null); }
+    state.error = pastry && pending && !rejected
+      ? "Ответ сервера не получен. Подтвердите эту же передачу повторно." : pastryIntakeError(error);
+  } finally {
+    state.busy = false;
+  }
+  if (S.intake !== state || S.tab !== "intake") return;
+  if (state.error) return render();
+  if (!pastry) {
+    try { S.stock = Object.fromEntries((await api("/rest/v1/stock?select=item_id,cut,left_units")).map(row => [row.item_id, row])); }
+    catch { /* The committed opening is reloaded separately. */ }
+  }
+  await loadPastryIntake();
 }
 
 // ── Promotions and messages ─────────────────────────────────────────────────
@@ -875,8 +1090,23 @@ document.addEventListener("submit", async (ev) => {
   if (!S.role) l.error = "У этого аккаунта нет прав сотрудника.";
   try { await loadAll(); } catch (e) { toast(problem(e)); }
   l.busy = false; render();
+  if (S.tab === "intake") void loadPastryIntake();
 });
 document.addEventListener("input", (ev) => {
+  if (ev.target.id === "history-query" && isAdmin()) {
+    const history = S.pastryHistory;
+    history.query = ev.target.value;
+    ++history.request;
+    clearTimeout(history.timer);
+    Object.assign(history, { rows: [], more: false, error: null, loading: true });
+    updatePastryHistoryResults();
+    history.timer = setTimeout(() => {
+      if (S.pastryHistory !== history) return;
+      history.loading = false;
+      void loadPastryHistory();
+    }, 280);
+  }
+  if (ev.target.id.startsWith("intake-count-")) S.intake.fields[ev.target.id.slice("intake-count-".length)] = ev.target.value;
   if (ev.target.id === "q") {
     S.query = ev.target.value; const pos = ev.target.selectionStart; render();
     const q = document.getElementById("q"); q.focus(); q.setSelectionRange(pos, pos);
@@ -884,6 +1114,15 @@ document.addEventListener("input", (ev) => {
   if (ev.target.id === "b-text") S.broadcastText = ev.target.value;
 });
 document.addEventListener("change", async (ev) => {
+  if (["history-from", "history-to"].includes(ev.target.id) && isAdmin()) {
+    S.pastryHistory[ev.target.id === "history-from" ? "from" : "to"] = ev.target.value;
+    return loadPastryHistory();
+  }
+  if (ev.target.id === "intake-item") {
+    Object.assign(S.intake, { key: ev.target.value, portion: 1, fields: {}, error: null });
+    return render();
+  }
+  if (ev.target.id === "intake-portion") { S.intake.portion = Number(ev.target.value); return; }
   if (!isAdmin()) return;
   const d = ev.target.dataset;
   if (ev.target.id === "e-newphoto" && S.edit?.isNew) S.edit.newPhoto = ev.target.files?.[0] || null;
@@ -909,13 +1148,15 @@ document.addEventListener("change", async (ev) => {
   }
 });
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-tab],[data-act],[data-unplan],[data-edit],[data-unit],[data-portion],[data-allergen],[data-stop],[data-count],[data-uncount],[data-promo],[data-addon],[data-target],[data-expand],[data-day],[data-kind],[data-period]");
+  const el = ev.target.closest("[data-tab],[data-act],[data-history-days],[data-unplan],[data-edit],[data-unit],[data-portion],[data-allergen],[data-stop],[data-count],[data-uncount],[data-promo],[data-addon],[data-target],[data-expand],[data-day],[data-kind],[data-period]");
   if (!el) return;
   const d = el.dataset;
-  if (isPastry() && d.tab !== "stock" && !d.count && d.act !== "signout") return;
+  if (isPastry() && d.tab !== "intake" && !["signout", "intake-save", "intake-refresh"].includes(d.act)) return;
+  if (d.historyDays) return selectPastryHistoryDays(d.historyDays);
   if (d.tab) { S.tab = d.tab; store.set("adminTab", d.tab); S.query = ""; render();
     if (d.tab === "stats" && !S.stats) loadStats();
     if (d.tab === "promos") loadAudience();
+    if (d.tab === "intake") void loadPastryIntake();
     return; }
   if (d.edit) { startEdit(d.edit); return render(); }
   if (d.unit) { keepEditor(); S.edit.unit = d.unit; return render(); }
@@ -931,9 +1172,7 @@ document.addEventListener("click", async (ev) => {
   }
   if (d.count) {
     const key = d.count;
-    const entry = isPastry() && catalog().filter(r => !r.item.hidden && pastryStockRow(r)).flatMap(stockEntries).find(r => r.key === key && r.counted);
-    if (isPastry() && !entry) return;
-    const cut = entry ? entry.counted === "cut" : d.cut === "1";
+    const cut = d.cut === "1";
     const w = Math.max(0, parseInt(val("w-" + key)) || 0), e8 = Math.max(0, Math.min(7, parseInt(val("e8-" + key)) || 0));
     try { await upsert("stock", [{ item_id: key, cut, left_units: cut ? w * 24 + e8 * 3 : w }]); await loadAll(); toast("Остаток сохранён"); } catch (e) { toast(problem(e)); }
     return render();
@@ -957,7 +1196,16 @@ document.addEventListener("click", async (ev) => {
   }
   if (d.period) { setPeriod(d.period); return loadStats(); }
   switch (d.act) {
-    case "signout": S.session = null; S.role = null; store.set("session", null); return render();
+    case "signout":
+      S.session = null; S.role = null; store.set("session", null);
+      S.intake = { data: null, error: null, busy: false, pending: null, key: "", portion: 1, fields: {} };
+      clearTimeout(S.pastryHistory.timer);
+      S.pastryHistory = emptyPastryHistory();
+      return render();
+    case "history-refresh": return loadPastryHistory();
+    case "history-more": return loadPastryHistory(true);
+    case "intake-refresh": return loadPastryIntake();
+    case "intake-save": return savePastryIntake(d.key);
     case "new-item": startNew(); return render();
     case "close-edit": S.edit = null; return render();
     case "save-item": return saveItem();
@@ -1036,6 +1284,7 @@ document.addEventListener("click", async (ev) => {
   render();
   if (S.role && S.tab === "stats") loadStats();
   if (S.role && S.tab === "promos") loadAudience();
+  if (S.role && S.tab === "intake") void loadPastryIntake();
 })();
 </script>
 </body>
