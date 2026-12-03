@@ -1,8 +1,8 @@
 {
- "versionCode": 58,
- "versionName": "1.57",
- "notes": "Торты диаметром 18 и 25 см можно получить не раньше чем через два дня. Диаметр указан словами, а в подсказке «Избранное» обновили иконку сердца.",
- "apk": "https://github.com/virety/dad-app/releases/download/v1.57/DAD.apk",
- "size": 28715908,
+ "versionCode": 59,
+ "versionName": "1.58",
+ "notes": "Исправили переносы длинных названий и расположение цен на узких экранах. Обновили вёрстку меню и строк заказа для телефонов с крупным шрифтом.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v1.58/DAD.apk",
+ "size": 28732292,
  "date": "2026-12-03"
 }

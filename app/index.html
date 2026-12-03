@@ -78,6 +78,8 @@
   .row.off { opacity: .6; }
   .thumb { width: 72px; height: 72px; border-radius: 14px; object-fit: cover; flex: none; background: var(--tint); display: grid; place-items: center; font-size: 14px; font-weight: 600; }
   .row .info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .word-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; word-break: normal; hyphens: none; }
+  .whole-word { white-space: nowrap; }
   .row .name { font-weight: 600; font-size: 17px; }
   .row .meta { font-size: 14px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .row .kbju { font-size: 14px; font-weight: 500; }
@@ -87,6 +89,16 @@
   .row .price s { display: block; font-size: 14px; font-weight: 500; color: var(--muted); }
   .pct { display: inline-block; background: var(--warn); color: #fff; border-radius: 999px; padding: 1px 7px; font-size: 13px; font-weight: 900; }
   .row .price .pct { display: table; margin: 0 0 2px auto; }
+  .row-content { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
+  .cart-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+  @media (max-width: 30em) {
+    .items .row, .cart-line { flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; }
+    .row-content { flex: 1 1 min-content; max-width: 100%; flex-direction: column; align-items: stretch; gap: 6px; }
+    .items .row .price, .items .row .price small { text-align: left; }
+    .items .row .price .pct { margin-left: 0; }
+    .cart-actions { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+    .cart-actions .qty { margin-left: auto; }
+  }
   .badge { align-self: flex-start; background: var(--blue); color: #fff; font-size: 12px; font-weight: 900; border-radius: 999px; padding: 2px 6px; }
   .out { font-size: 13px; font-weight: 800; color: var(--warn); text-transform: uppercase; }
   .empty { text-align: center; padding: 56px 0; }
@@ -146,17 +158,19 @@
   .order-status-title { font-size: clamp(16px, 4vw, 18px); font-weight: 800; line-height: 1.3; }
   .order-status-time { font-size: 14px; font-weight: 700; }
   .order-items { border-top: 1.5px solid var(--blue); }
-  .order-item { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: baseline; column-gap: 12px;
+  .order-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
     padding: 10px 0; border-bottom: 1px solid var(--hair); font-size: 16px; line-height: 1.35; }
-  .order-item-name { overflow-wrap: anywhere; }
-  .order-item-price { justify-self: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .order-item-name { flex: 1 1 min-content; min-width: 0; max-width: 100%; }
+  .order-item-price { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .order-item-total .order-item-price { font-size: 20px; }
   .customization { display: grid; gap: 6px; }
-  .customization .chip { max-width: 100%; min-height: 44px; padding: 6px 10px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+  .customization .chip, .wrap .word-chip { max-width: 100%; white-space: normal; }
+  .customization .chip { min-height: 44px; padding: 6px 10px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
   .order-item-note { display: block; margin-top: 2px; font-size: 13px; color: var(--muted); }
-  .removed-ingredients { color: var(--blue); overflow-wrap: anywhere; }
+  .removed-ingredients { color: var(--blue); overflow: hidden; text-overflow: ellipsis; }
   .bar { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--hair); padding: 10px 16px calc(10px + var(--safe-b)); z-index: 32; }
   .bar .in { max-width: 560px; margin: 0 auto; display: flex; gap: 12px; align-items: center; }
+  .bar .in .btn { min-width: 0; padding-inline: 10px; }
   .item-cart-summary { max-width: 560px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 700; }
   .item-cart-summary button { min-height: 40px; padding: 4px 0 8px; text-decoration: underline; text-underline-offset: 2px; }
   /* The DAD plate stays on top while the menu scrolls; the category chips stick under it. */
@@ -169,6 +183,7 @@
     .items .row { flex-direction: column; align-items: stretch; gap: 10px; padding: 0 0 16px; border: 1.5px solid var(--hair); border-radius: 20px; overflow: hidden; }
     .items .row:hover { border-color: var(--blue); }
     .items .row .thumb { width: 100%; height: auto; aspect-ratio: 1; border-radius: 0; font-size: 39px; }
+    .items .row .row-content { flex-direction: column; align-items: stretch; gap: 10px; }
     .items .row .info { padding: 0 16px; gap: 5px; }
     .items .row .name { font-size: 21px; line-height: 1.25; }
     .items .row .meta { font-size: 16px; -webkit-line-clamp: 3; }
@@ -198,8 +213,9 @@
   .ordercard span:first-child { display: flex; flex-direction: column; gap: 2px; }
   .ordercard small { font-size: 14px; font-weight: 500; }
   .ordercard > span:last-child { font-size: 25px; font-weight: 900; }
-  .total { display: flex; justify-content: space-between; align-items: baseline; padding: 14px 0; font-weight: 700; }
-  .total b { font-weight: 900; font-size: 25px; }
+  .total { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 14px 0; font-weight: 700; }
+  .total b { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 2px 8px; margin-left: auto; font-weight: 900; font-size: 25px; }
+  .total b > * { white-space: nowrap; }
   .num { font-weight: 900; font-size: 74px; text-align: center; line-height: 1; margin: 6px 0; }
   .steps { display: flex; margin: 8px 0; }
   .steps div { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--muted); }
@@ -321,6 +337,11 @@ const S = {
 const t = (ru, en) => S.lang === "ru" ? ru : en;
 const L = (x) => x ? (S.lang === "ru" ? x.ru : (x.en || x.ru)) : "";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// Keep compounds such as «Малина-фисташка» on the same line, without changing the actual title.
+// Keep compound words together without suppressing natural line breaks in scripts such as Chinese.
+const compoundWord = /((?:[\p{Script=Latin}\p{Script=Cyrillic}\p{M}\p{N}]+[-‐‑‒–/])+[\p{Script=Latin}\p{Script=Cyrillic}\p{M}\p{N}]+)/u;
+const productText = (value) => String(value ?? "").split(compoundWord)
+  .map((part, i) => i % 2 ? `<span class="whole-word">${esc(part)}</span>` : esc(part)).join("");
 const price = (p) => p.toLocaleString("ru-RU") + " ₽";
 const unit = (u) => u === "ml" ? t("мл", "ml") : u === "pc" ? t("шт", "pc") : u === "diameter" ? t("см", "cm") : t("г", "g");
 // Desserts sold by the slice (unit "cut"): amount 8, 6 or 4 is that fraction of the cake, 1 is the whole cake.
@@ -917,9 +938,9 @@ function itemRow(item) {
   const short = item.description ? (L(item.description).match(/^.*?[.!?。](\s|$)/) || [L(item.description)])[0].trim() : "";
   const fresh = S.custom.some(c => c.id === item.id && !allItems(S.bundled).some(i => i.id === item.id) && isNewRow(c));
   return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, "thumb", true)}
-    <div class="info">${fresh ? '<span class="badge">NEW</span>' : ""}<span class="name">${esc(L(item.name))}</span>
-      ${short ? `<span class="meta" style="color:var(--blue)">${esc(short)}</span>` : ""}${meta ? `<span class="meta">${esc(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
-    ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${from || bySize ? t("от ", "from ") : ""}${price(p)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</button>`;
+    <div class="row-content"><div class="info">${fresh ? '<span class="badge">NEW</span>' : ""}<span class="name word-label">${productText(L(item.name))}</span>
+      ${short ? `<span class="meta word-label" style="color:var(--blue)">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
+    ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${from || bySize ? t("от ", "from ") : ""}${price(p)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
 }
 function topBar(right = "") {
   return `<div class="top"><button class="lang left" data-act="lang">${S.lang.toUpperCase()}</button><div class="brand"><div class="logo">DAD</div><small>dreams and dreamers</small></div><div class="right">${right}</div></div>`;
@@ -978,11 +999,11 @@ function renderCustomization(variant, selection) {
   const ingredients = eligibleIngredients(variant);
   const options = [
     sauce ? `<button class="chip ${selection.noSauce === true ? "on" : ""}" data-item-sauce="true"
-      aria-pressed="${selection.noSauce === true}">${esc(withoutSauce(sauce.name))}</button>` : "",
+      aria-pressed="${selection.noSauce === true}">${productText(withoutSauce(sauce.name))}</button>` : "",
     ...ingredients.map(ingredient => {
       const on = selected.includes(ingredient.id);
       return `<button class="chip ${on ? "on" : ""}" data-omit="${esc(ingredient.id)}" aria-pressed="${on}">
-        ${esc(L(ingredient.name))}</button>`;
+        ${productText(L(ingredient.name))}</button>`;
     }),
   ].join("");
   if (!options) return "";
@@ -1042,10 +1063,10 @@ function renderItem() {
   return `<div class="sheet${inCart ? " has-cart-summary" : ""}" id="sheet"><button class="close" data-act="close" aria-label="${t("Назад", "Back")}">←</button>
     ${photo ? `<img class="hero" src="${esc(photo)}" alt="">` : `<div class="hero" style="display:grid;place-items:center;font-size:32px">DAD</div>`}
     <div class="body stack">
-      <div><h3>${esc(L(item.name))}</h3>${S.lang === "ru" ? `<div class="muted">${esc(item.name.en)}</div>` : ""}
+      <div><h3 class="word-label">${productText(L(item.name))}</h3>${S.lang === "ru" ? `<div class="muted word-label">${productText(item.name.en)}</div>` : ""}
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
         ${promo ? `<div class="warn" style="font-weight:800;margin-top:8px"><span class="pct">−${promo.percent}%</span> ${esc(promoTitle(promo))} · ${promoHours(promo)}</div>` : ""}
-        ${item.description ? `<p style="margin:10px 0 0;font-size:14px">${esc(L(item.description))}</p>` : ""}
+        ${item.description ? `<p class="word-label" style="margin:10px 0 0;font-size:14px">${productText(L(item.description))}</p>` : ""}
         ${addonsFor(item).length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(addonsFor(item)).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
       ${isCut(item) ? renderCakeChoices(item, variants, st)
@@ -1058,7 +1079,7 @@ function renderItem() {
       ${item.flavors ? `<div class="label">${item.choice ? L(item.choice) : groups.some(Boolean) ? t("Сорт", "Tea") : t("Вкус", "Flavor")}</div>${groups.map(g =>
         (g ? `<div class="muted small" style="font-weight:700">${esc(L(g))}</div>` : "") + `<div class="wrap">${item.flavors.filter(f => JSON.stringify(f.group || null) === JSON.stringify(g)).map(f => {
           const sp = showSortPrices ? sortPrice(item, v, f.id) : null;
-          return `<button class="chip ${f.id === st.flavor ? "on" : ""}" data-flavor="${f.id}" ${available(item.id, f.id, v) ? "" : "disabled"}>${esc(L(f.name))}${sp != null ? " · " + price(sp) : ""}</button>`; }).join("")}</div>`).join("")}` : ""}
+          return `<button class="chip word-chip word-label ${f.id === st.flavor ? "on" : ""}" data-flavor="${f.id}" ${available(item.id, f.id, v) ? "" : "disabled"}>${productText(L(f.name))}${sp != null ? " · " + price(sp) : ""}</button>`; }).join("")}</div>`).join("")}` : ""}
       ${renderCustomization(v, st)}
       ${nutrition ? `<div class="label">${t("Пищевая ценность", "Nutrition")}</div><div class="table">
         <div><span>${t("На порцию", "Per serving")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
@@ -1274,7 +1295,7 @@ function renderCart() {
   const over = overStock();
   const lines = S.cart.map((l, i) => {
     const r = resolve(l);
-    if (!r) return l.unit === "diameter" ? `<div class="row"><div class="info"><span class="name">${esc(L(l.name) || t("Торт", "Cake"))}</span>
+    if (!r) return l.unit === "diameter" ? `<div class="row"><div class="info"><span class="name word-label">${productText(L(l.name) || t("Торт", "Cake"))}</span>
       <span class="out">${diameterText(l.amount)} · ${t("Размер недоступен", "Size unavailable")}</span></div>
       <button class="link" data-remove-diameter="${i}">${t("Убрать", "Remove")}</button></div>` : "";
     const f = r.item.flavors?.find(f => f.id === l.flavor);
@@ -1282,18 +1303,18 @@ function renderCart() {
     const details = [r.v.unit === "cut" ? cutText(r.v.amount) : isCakePreorder(r.v) ? diameterText(r.v.amount) + t(" · предзаказ", " · pre-order") : r.v.unit !== "pc" ? r.v.amount + " " + unit(r.v.unit) : null, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
     const ok = available(l.id, l.flavor, r.v);
     const removed = excludedComponents(r.v, l).map(component => L(component.name)).filter(Boolean);
-    return `<div class="row cart-line">${thumb(l.id)}<div class="info"><span class="name">${esc(L(r.item.name))}</span><span class="meta">${esc(details)}</span>
-      ${extras.length ? `<span class="meta" style="color:var(--blue);font-weight:600">+ ${esc(extras.map(a => addonName(a).toLowerCase()).join(", "))}</span>` : ""}
+    return `<div class="row cart-line">${thumb(l.id)}<div class="row-content"><div class="info"><span class="name word-label">${productText(L(r.item.name))}</span><span class="meta word-label">${productText(details)}</span>
+      ${extras.length ? `<span class="meta word-label" style="color:var(--blue);font-weight:600">+ ${productText(extras.map(a => addonName(a).toLowerCase()).join(", "))}</span>` : ""}
       ${renderRemovedIngredients(removed)}
       ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
       ${ok ? (over.has(lineKey(l)) ? `<span class="out">${t("Уменьшите количество", "Reduce quantity")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
-      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">${p != null ? `<span class="price">${price(p * l.quantity)}</span>` : ""}
-      <div class="qty" style="height:36px"><button data-dec="${i}" style="height:34px;width:34px">−</button><span>${l.quantity}</span><button data-inc="${i}" style="height:34px;width:34px">+</button></div></div></div>`;
+      <div class="cart-actions">${p != null ? `<span class="price">${price(p * l.quantity)}</span>` : ""}
+      <div class="qty" style="height:36px"><button data-dec="${i}" style="height:34px;width:34px">−</button><span>${l.quantity}</span><button data-inc="${i}" style="height:34px;width:34px">+</button></div></div></div></div>`;
   }).join("");
   const nutrition = cartNutrition();
   const nutritionText = nutrition ? `<p class="note">${t("КБЖУ заказа", "Order nutrition")}${nutrition.incomplete ? t(" (частично)", " (partial)") : ""} · ${nutrition.estimate ? "≈ " : ""}${esc(kbju(nutrition.total))}</p>` : "";
   return `<div class="page">${topBar(`<button class="link warn" data-act="empty">${t("Очистить", "Clear")}</button>`)}<h1>${t("Мой заказ", "My order")}</h1>
-    ${renderFulfillment()}${cards}${lines}${nutritionText}<div class="total"><span>${t("К оплате", "To pay")}</span><b>${cartFullTotal() != null ? `<s class="muted" style="font-size:.7em;margin-right:8px">${price(cartFullTotal())}</s>` : ""}${total != null ? price(total) : "—"}</b></div>${renderCheckout()}</div>`;
+    ${renderFulfillment()}${cards}${lines}${nutritionText}<div class="total"><span>${t("К оплате", "To pay")}</span><b>${cartFullTotal() != null ? `<s class="muted" style="font-size:.7em">${price(cartFullTotal())}</s>` : ""}<span>${total != null ? price(total) : "—"}</span></b></div>${renderCheckout()}</div>`;
 }
 
 function checkoutSchedule(c) {
@@ -1388,7 +1409,7 @@ function renderCheckout() {
 
 function renderRemovedIngredients(names) {
   if (!names.length) return "";
-  return `<span class="order-item-note removed-ingredients">${t("Убрано:", "Removed:")} ${names.map(name => `<s>${esc(name)}</s>`).join(", ")}</span>`;
+  return `<span class="order-item-note removed-ingredients">${t("Убрано:", "Removed:")} ${names.map(name => `<s>${productText(name)}</s>`).join(", ")}</span>`;
 }
 
 function orderItemNotes(line) {
@@ -1433,7 +1454,7 @@ function renderStatus() {
     </div>
     ${steps}
     ${o.status === "waiting" ? "" : `<div class="order-items">${o.items.map(l => `<div class="order-item">
-      <span class="order-item-name">${l.quantity} × ${esc(l.title)}${l.unit === "cut" ? " · " + esc(cutText(l.amount)) : l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}${l.flavor ? " · " + esc(l.flavor) : ""}${l.addons?.length ? " + " + esc(l.addons.map(a => a.name.toLowerCase()).join(", ")) : ""}
+      <span class="order-item-name word-label"><span class="whole-word">${l.quantity} ×</span> ${productText(l.title)}${l.unit === "cut" ? " · " + esc(cutText(l.amount)) : l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}${l.flavor ? " · " + productText(l.flavor) : ""}${l.addons?.length ? " + " + productText(l.addons.map(a => a.name.toLowerCase()).join(", ")) : ""}
         ${orderItemNotes(l)}</span>
       ${l.price != null ? `<span class="order-item-price">${price(l.price * l.quantity)}</span>` : ""}</div>`).join("")}
       <div class="order-item order-item-total"><span class="order-item-name muted">${PAYMENTS[o.payment || "sbp"][S.lang === "ru" ? 0 : 1]}</span><b class="order-item-price">${o.total != null ? price(o.total) : ""}</b></div></div>`}
@@ -1450,7 +1471,7 @@ function renderDelivery(o) {
     : deliveryDue(o) ? `<button class="btn" data-act="paydelivery">${t("Оплатить доставку", "Pay for delivery")} · ${price(fee)}</button>
        <button class="btn line" data-act="deliverypaid">${t("Я оплатил доставку", "I have paid for delivery")}</button>` : "";
   return `<div class="stack" style="border:1.5px solid var(--blue);border-radius:14px;padding:12px">
-    <div style="font-weight:700">🚚 ${t("Доставка Яндекс Go", "Yandex Go delivery")}</div><div class="order-item-name">${esc(o.delivery_address)}</div>${state}</div>`;
+    <div style="font-weight:700">🚚 ${t("Доставка Яндекс Go", "Yandex Go delivery")}</div><div class="word-label">${productText(o.delivery_address)}</div>${state}</div>`;
 }
 
 /** The only question the guest is ever asked: a replacement for what ran out, or go on without it. */
@@ -1462,12 +1483,12 @@ function renderResolve(o) {
     const cat = S.menu.sections.flatMap(s => s.categories).find(c => c.id !== "new" && c.items.some(i => i.id === line.item_id));
     return (cat?.items || []).filter(i => i.id !== line.item_id && !i.flavors && itemAvailable(i)).slice(0, 8);
   };
-  const lineText = l => `${l.quantity} × ${esc(l.title)}${l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}`;
-  return `<div class="stack">${o.items.map((l, i) => l.missing ? `<div class="card"><b class="warn" style="text-decoration:line-through">${lineText(l)}</b>${orderItemNotes(l)}
+  const lineText = l => `<span class="whole-word">${l.quantity} ×</span> ${productText(l.title)}${l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}`;
+  return `<div class="stack">${o.items.map((l, i) => l.missing ? `<div class="card"><b class="warn word-label" style="text-decoration:line-through">${lineText(l)}</b>${orderItemNotes(l)}
       <div class="small">${t("Закончилось. Заменить на:", "Ran out. Replace with:")}</div>
       <div class="wrap"><button class="chip ${S.choice[i] ? "" : "on"}" data-choice="${i}|">${t("Без замены", "No replacement")}</button>
-      ${alts(l).map(a => `<button class="chip ${S.choice[i] === a.id ? "on" : ""}" data-choice="${i}|${a.id}">${esc(L(a.name))}</button>`).join("")}</div></div>`
-    : `<div>${lineText(l)} ✓${orderItemNotes(l)}</div>`).join("")}
+      ${alts(l).map(a => `<button class="chip word-chip word-label ${S.choice[i] === a.id ? "on" : ""}" data-choice="${i}|${a.id}">${productText(L(a.name))}</button>`).join("")}</div></div>`
+    : `<div class="word-label">${lineText(l)} ✓${orderItemNotes(l)}</div>`).join("")}
     ${refundOnly
       ? `<div class="note">${t("Выберите замену или свяжитесь с кофейней для возврата.", "Choose a replacement or contact the café for a refund.")} <a href="tel:${PHONE}">${PHONE_TEXT}</a></div>`
       : `<button class="btn" data-act="resolve">${t("Готово — на кухню", "Done — send to the kitchen")}</button>
@@ -1589,7 +1610,7 @@ function renderExtras() {
       : similar ? `<div class="muted small" style="font-weight:600">${t("Точно такого нет — вот похожее:", "Not exactly — here is what is close:")}</div>` : ""}
     <div class="list">${groups.map(group => `<div class="label">${addonGroupTitle(group)}</div>` + found.filter(a => addonGroup(a.kind) === group).map(a =>
       `<button class="row" data-extra="${esc(a.id)}"><span style="font-size:20px">${x.chosen.includes(a.id) ? "✓" : "○"}</span>
-        <span class="info"><span class="name">${esc(addonName(a))}</span></span><span class="price" style="${a.price ? "" : "color:var(--muted)"}">${addonPrice(a)}</span></button>`).join("")).join("")}</div>
+        <span class="info"><span class="name word-label">${productText(addonName(a))}</span></span><span class="price" style="${a.price ? "" : "color:var(--muted)"}">${addonPrice(a)}</span></button>`).join("")).join("")}</div>
     ${x.chosen.length ? `<div class="small" style="font-weight:600">${esc(offered.filter(a => x.chosen.includes(a.id)).map(addonName).join(", "))}</div>` : ""}
     ${x.page ? `<button class="btn" data-act="extras-done">${t("Готово", "Done")}${extra ? " · +" + price(extra) : ""}</button>`
       : `<button class="btn" data-act="extras-add">${t("В заказ", "Add to order")}${base != null ? " · " + price((base + extra) * st.qty) : ""}</button>`}

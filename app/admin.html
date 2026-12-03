@@ -47,7 +47,11 @@
   .intake-actions { flex-wrap: wrap; justify-content: space-between; }
   .intake-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 0 12px; margin-bottom: 12px; }
   .intake-history { list-style: none; margin: 0; padding: 0; }
-  .intake-history li { padding: 10px 0; border-bottom: 1px solid var(--hair); overflow-wrap: anywhere; }
+  .intake-history li { padding: 10px 0; border-bottom: 1px solid var(--hair); }
+  .word-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; word-break: normal; hyphens: none; }
+  .whole-word { white-space: nowrap; }
+  .table-scroll { overflow-x: auto; max-width: 100%; }
+  .menu-tools { flex-wrap: wrap; }
   .intake-history-filters .chips { margin-bottom: 8px; }
   .intake-history-filters input { min-width: 0; min-height: 42px; }
   .pastry-act-controls { align-items: end; flex-wrap: wrap; }
@@ -145,6 +149,9 @@ const store = {
   set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const compoundWord = /((?:[\p{Script=Latin}\p{Script=Cyrillic}\p{M}\p{N}]+[-‐‑‒–/])+[\p{Script=Latin}\p{Script=Cyrillic}\p{M}\p{N}]+)/u;
+const productText = (value) => String(value ?? "").split(compoundWord)
+  .map((part, i) => i % 2 ? `<span class="whole-word">${esc(part)}</span>` : esc(part)).join("");
 const price = (p) => p == null ? "—" : Number(p).toLocaleString("ru-RU") + " ₽";
 const cutText = (a) => a === 1 ? "целиком" : "1/" + a;
 const unitText = (u) => u === "ml" ? "мл" : u === "pc" ? "шт" : u === "diameter" ? "см" : u === "cut" ? "" : "г";
@@ -372,8 +379,8 @@ function renderMenu() {
         ...cakeSizes(r).map(a => `${cakeSizeText(a)} ${price(whole == null ? null : whole * cakeMultiplier(a))}`)].join(" · ");
       const stopped = S.stop.has(it.id), left = S.stock[it.id];
       return `<tr class="click" data-edit="${esc(it.id)}"><td style="width:56px">${photo ? `<img class="thumb" src="${esc(thumbUrl(it.id))}" data-full="${esc(photo)}" loading="lazy" alt="" onerror="if(this.src!==this.dataset.full)this.src=this.dataset.full;else this.style.visibility='hidden'">` : `<div class="thumb"></div>`}</td>
-        <td><b>${esc(it.name.ru)}</b>${it.hidden ? '<span class="tag w">скрыто</span>' : ""}${stopped ? '<span class="tag w">стоп</span>' : ""}${!r.bundled ? '<span class="tag">добавлено</span>' : r.edited ? '<span class="tag">изменено</span>' : ""}
-          <div class="small muted">${esc(it.name.en || "")}${it.flavors ? ` · ${it.flavors.length} вкусов/сортов` : ""}</div></td>
+        <td><b>${productText(it.name.ru)}</b>${it.hidden ? '<span class="tag w">скрыто</span>' : ""}${stopped ? '<span class="tag w">стоп</span>' : ""}${!r.bundled ? '<span class="tag">добавлено</span>' : r.edited ? '<span class="tag">изменено</span>' : ""}
+          <div class="small muted">${productText(it.name.en || "")}${it.flavors ? ` · ${it.flavors.length} вкусов/сортов` : ""}</div></td>
         <td class="small">${esc(prices)}</td><td class="small">${left ? `осталось ${stockText(left)}` : ""}</td></tr>`;
     }).join("");
   }
@@ -383,9 +390,9 @@ function renderMenu() {
   const cur = (a, k) => S.milkExtra?.[a]?.[k] ?? (typeof S.milkExtra?.[k] === "number" ? S.milkExtra[k] : 0);
   return `<h1>Меню и цены</h1><p class="sub">Изменения сразу видят гости в приложениях и на сайте.</p>
     <p class="note" style="margin:-8px 0 16px">Цену кофе на альтернативном молоке задайте в самом напитке: блок «Цены» → «на альт. молоке».</p>
-    <div class="split"><div><div class="row" style="margin-bottom:12px"><input class="field" id="q" placeholder="Поиск по меню" value="${esc(S.query)}" style="max-width:360px">
+    <div class="split"><div><div class="row menu-tools" style="margin-bottom:12px"><input class="field" id="q" placeholder="Поиск по меню" value="${esc(S.query)}" style="max-width:360px">
       <button class="btn" data-act="new-item">+ Новая позиция</button></div>
-      <table><thead><tr><th></th><th>Позиция</th><th>Цены</th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table></div>
+      <div class="table-scroll"><table><thead><tr><th></th><th>Позиция</th><th>Цены</th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table></div></div>
     ${S.edit ? `<div class="drawer-bg" data-act="close-edit"></div>${renderEditor()}` : ""}</div>`;
 }
 
@@ -608,7 +615,7 @@ function renderStock() {
     && (!q || [r.item.name.ru, ...(r.item.flavors || []).map(f => f.name.ru)].some(name => name.toLowerCase().includes(q))));
   const line = (title, key, counted) => {
     const left = S.stock[key], on = !S.stop.has(key);
-    return `<tr><td>${esc(title)}</td>
+    return `<tr><td>${productText(title)}</td>
       <td><button class="switch ${on ? "on" : ""}" data-stop="${esc(key)}" title="${on ? "В наличии" : "В стоп-листе"}"></button></td>
       <td class="small ${on ? "" : "warn"}">${on ? "в наличии" : "стоп-лист"}</td>
       <td>${counted ? `<div class="row">${counted === "cut"
@@ -633,7 +640,7 @@ function renderStock() {
       <div class="small ${S.paused ? "warn" : "muted"}">${S.paused ? "На паузе, включая предзаказы" : "Самовывоз доступен зарегистрированным гостям"}</div></div>
       <button class="switch ${S.paused ? "" : "on"}" data-act="pause" role="switch" aria-checked="${!S.paused}" aria-label="Приём заказов из приложения"></button></div>
     <input class="field" id="q" placeholder="Поиск по меню" value="${esc(S.query)}" style="max-width:360px;margin-bottom:12px">
-    <table><thead><tr><th>Позиция</th><th></th><th></th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table>`;
+    <div class="table-scroll"><table><thead><tr><th>Позиция</th><th></th><th></th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table></div>`;
 }
 
 // ── Pastry handoffs ─────────────────────────────────────────────────────────
@@ -656,9 +663,9 @@ function pendingIntake() {
 }
 
 function renderIntakeRows(transfers, showEmployee) {
-  return `<ul class="intake-history">${transfers.map(transfer => `<li>
-    <b>${esc(transfer.item_name)}</b> · ${transfer.quantity} шт.${transfer.portion === 1 ? "" : ` по 1/${transfer.portion}`}
-    <div class="small">${intakeTime.format(new Date(transfer.received_at))}${showEmployee ? ` · ${esc(transfer.employee)}` : ""}</div></li>`).join("")}</ul>`;
+  return `<ul class="intake-history">${transfers.map(transfer => `<li class="word-label">
+    <b>${productText(transfer.item_name)}</b> · ${transfer.quantity} шт.${transfer.portion === 1 ? "" : ` по 1/${transfer.portion}`}
+    <div class="small word-label">${intakeTime.format(new Date(transfer.received_at))}${showEmployee ? ` · ${productText(transfer.employee)}` : ""}</div></li>`).join("")}</ul>`;
 }
 
 function renderPastryHistoryResults() {
