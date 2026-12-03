@@ -236,6 +236,7 @@ const GUEST_DOMAIN = "@guest.dad.cafe";
 const DEFAULT_HOURS = [0, 1, 2, 3, 4, 5, 6].map(d => ({ open: "09:00", close: d === 4 || d === 5 ? "22:00" : "21:00" }));
 const PHONE = "+79046283013";
 const SLOT_MINUTES = 15, PREORDER_LEAD_MINUTES = 30, PREORDER_DAYS = 2, DELIVERY_DAYS = 8, KITCHEN_LEAD_MINUTES = 20, NEW_ITEM_DAYS = 14;
+const CAKE_PREORDER_DAYS = 8, CAKE_PREORDER_LEAD_MINUTES = 48 * 60;
 const VLAT_OFFSET = 10 * 3600e3;  // Vladivostok is UTC+10 all year
 const POLL_MS = 5000;
 
@@ -324,7 +325,7 @@ const price = (p) => p.toLocaleString("ru-RU") + " ₽";
 const unit = (u) => u === "ml" ? t("мл", "ml") : u === "pc" ? t("шт", "pc") : u === "diameter" ? t("см", "cm") : t("г", "g");
 // Desserts sold by the slice (unit "cut"): amount 8, 6 or 4 is that fraction of the cake, 1 is the whole cake.
 const cutText = (a) => a === 1 ? t("целиком", "whole") : "1/" + a;
-const diameterText = (a) => `Ø ${a} ${unit("diameter")}`;
+const diameterText = (a) => `${t("диаметр", "diameter")} ${a} ${unit("diameter")}`;
 const CAKE_CATEGORIES = new Set(["custards", "cream-cheese"]);
 const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "raspberry-pistachio"]);
 const CAKE_DIAMETERS = [18, 25];
@@ -428,9 +429,9 @@ function hoursStatus() {
   }
   return t("Закрыто", "Closed");
 }
-/** Pre-order times by day: from 30 minutes after opening to 15 minutes before closing, at least 30 minutes ahead (pickup_ok() on the server). */
-function slots(days = PREORDER_DAYS) {
-  const now = local(), earliest = new Date(now.getTime() + PREORDER_LEAD_MINUTES * 6e4), out = [];
+/** Pre-order times by day from 30 minutes after opening to 15 minutes before closing. */
+function slots(days = PREORDER_DAYS, leadMinutes = PREORDER_LEAD_MINUTES) {
+  const now = local(), earliest = new Date(now.getTime() + leadMinutes * 6e4), out = [];
   for (let off = 0; off < days; off++) {
     const day = new Date(now); day.setUTCHours(0, 0, 0, 0); day.setUTCDate(day.getUTCDate() + off);
     const h = dayHours(day);
@@ -456,7 +457,7 @@ async function api(path, { method = "GET", body, token, prefer } = {}) {
   if (!r.ok) {
     const m = text.match(/unavailable:([\w,:-]+)/);
     const e = new ApiError(text);
-    e.code = m ? "unavailable" : (text.match(/"message":"(closed|paused|bad_time|bad_phone|cake_preorder_required|insufficient_stock|delivery_preorder_only|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/) || [])[1] || (r.status + "");
+    e.code = m ? "unavailable" : (text.match(/"message":"(closed|paused|bad_time|bad_phone|cake_preorder_required|cake_preorder_too_soon|insufficient_stock|delivery_preorder_only|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/) || [])[1] || (r.status + "");
     if (m) e.ids = m[1].split(",");
     e.status = r.status; e.text = text;
     throw e;
@@ -1009,7 +1010,7 @@ function renderCakeChoices(item, variants, st) {
     }).join("")}</div>
   </div>${preorders.length ? `<div class="cake-preorder" role="group" aria-label="${t("Диаметры по предзаказу", "Pre-order diameters")}">
     <h4>${t("Другие диаметры по предзаказу", "More sizes for pre-order")}</h4>
-    <p class="note">${t("Выберите дату и время при оформлении.", "Choose a date and time at checkout.")}</p>
+    <p class="note">${t("Забрать можно не раньше чем через 2 дня. Выберите дату и время при оформлении.", "Pickup is available in 2 days at the earliest. Choose a date and time at checkout.")}</p>
     <div class="wrap">${preorders.map(v => chip(v, diameterText(v.amount))).join("")}</div>
   </div>` : ""}`;
 }
@@ -1300,7 +1301,8 @@ function checkoutSchedule(c) {
   const cakePreorder = hasCakePreorder();
   const asap = !delivery && !cakePreorder && isOpen();
   const pre = c.later || !asap;
-  const all = pre ? slots(delivery ? DELIVERY_DAYS : PREORDER_DAYS) : [];
+  const days = cakePreorder ? CAKE_PREORDER_DAYS : delivery ? DELIVERY_DAYS : PREORDER_DAYS;
+  const all = pre ? slots(days, cakePreorder ? CAKE_PREORDER_LEAD_MINUTES : PREORDER_LEAD_MINUTES) : [];
   const day = Math.max(0, Math.min(c.day, all.length - 1));
   const slot = all[day]?.find(time => time.getTime() === c.slot);
   return { asap, pre, all, day, slot, cakePreorder };
@@ -1364,7 +1366,7 @@ function renderCheckout() {
     ${delivery ? `${renderDeliveryAddress(c.address)}
       <div class="label">${t("К какому времени приготовить", "When to have it ready")}</div>`
       : cakePreorder ? "" : `<div class="wrap">${asap ? `<button class="chip ${pre ? "" : "on"}" data-act="asap">${t("Как можно скорее", "As soon as possible")}</button>` : ""}<button class="chip ${pre ? "on" : ""}" data-act="later">${t("Ко времени", "For a time")}</button></div>`}
-    ${cakePreorder ? `<div class="note">${t("Выберите дату и время предзаказа для всего заказа.", "Choose a pre-order date and time for the whole order.")}</div>` : ""}
+    ${cakePreorder ? `<div class="note">${t("Торты диаметром 18 и 25 см готовим не менее 2 дней. Выберите дату и время предзаказа для всего заказа.", "Cakes with a diameter of 18 or 25 cm need at least 2 days. Choose a pre-order date and time for the whole order.")}</div>` : ""}
     ${all.length ? `<div class="wrap">${all.map((list, i) => `<button class="chip ${i === day ? "on" : ""}" data-day="${i}">${dayName(list[0])}</button>`).join("")}</div>
       <div class="chips" style="position:static;padding-top:0">${all[day].map(s => `<button class="chip ${slot === s ? "on" : ""}" data-slot="${s.getTime()}">${hhmm(s)}</button>`).join("")}</div>` : ""}
     ${delivery ? `<div class="note">${t("Доставка Яндекс Go. Сначала оплатите заказ по QR. Когда заказ будет готов, бариста позвонит и согласует стоимость доставки. Доставка оплачивается отдельно после согласования.",
@@ -1536,6 +1538,7 @@ const errorText = (e) => ({
   closed: t("Кофейня сейчас закрыта", "The café is closed now"), paused: t("Приём заказов временно приостановлен", "Orders are paused for now"),
   bad_time: t("Это время уже недоступно — выберите другое", "That time is no longer available — pick another"),
   cake_preorder_required: t("Выберите дату и время предзаказа.", "Choose a pre-order date and time."),
+  cake_preorder_too_soon: t("Выберите время не раньше чем через 2 дня.", "Choose a time at least 2 days from now."),
   insufficient_stock: t("Такое количество недоступно. Уменьшите количество и попробуйте снова.", "That quantity is unavailable. Reduce it and try again."),
   delivery_preorder_only: t("Выберите время для предзаказа с доставкой.", "Choose a time for your delivery pre-order."),
   omission_unavailable: t("Состав блюда изменился. Обновите меню и проверьте позицию в заказе.", "The recipe has changed. Refresh the menu and check the item in your order."),
@@ -1857,7 +1860,7 @@ document.addEventListener("click", async (e) => {
         if (err.code === "unavailable") { err.ids.forEach(id => S.stop.add(id)); }
         if (err.code === "insufficient_stock") await loadServer();
         if (err.code === "paused") { S.paused = true; }
-        if (err.code === "bad_time") c.slot = null;
+        if (err.code === "bad_time" || err.code === "cake_preorder_too_soon") c.slot = null;
         if (err.code === "login_required") { saveSession(null); c.sbpEarlyAccess = false; }
         c.error = errorText(err);
       }

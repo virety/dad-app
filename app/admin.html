@@ -128,7 +128,7 @@ const CAKE_CATEGORIES = new Set(["custards", "cream-cheese"]);
 const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "raspberry-pistachio"]);
 const CASSEROLE = "c1794787945", MOCHI_CHEESE = "c1795649043";
 const cakeSizesAllowed = (section, category, id) => section === "desserts" && CAKE_CATEGORIES.has(category) && !CAKE_EXCLUSIONS.has(id);
-const cakeSizeText = (amount) => `Ø ${amount} см`;
+const cakeSizeText = (amount) => `диаметр ${amount} см`;
 const emptyPastryHistory = () => ({ query: "", from: "", to: "", rows: [], more: false, loaded: false, loading: false, request: 0 });
 
 const S = {

@@ -1,8 +1,8 @@
 {
- "versionCode": 57,
- "versionName": "1.56",
- "notes": "Торты 18 и 25 см доступны по предзаказу по цене двух и трёх целых тортов. В карточках десертов упростили выбор порции и скрыли точные остатки.",
- "apk": "https://github.com/virety/dad-app/releases/download/v1.56/DAD.apk",
- "size": 28715780,
+ "versionCode": 58,
+ "versionName": "1.57",
+ "notes": "Торты диаметром 18 и 25 см можно получить не раньше чем через два дня. Диаметр указан словами, а в подсказке «Избранное» обновили иконку сердца.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v1.57/DAD.apk",
+ "size": 28715908,
  "date": "2026-12-03"
 }
