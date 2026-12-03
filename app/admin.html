@@ -11,7 +11,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <style>
   :root {
-    --blue: #1F2B8E; --tint: #EEF0FA; --muted: #7F86BC; --rule: #C9CDEA; --hair: rgba(31,43,142,.15);
+    --blue: #28369A; --tint: #EEF0FA; --muted: #7F86BC; --rule: #C9CDEA; --hair: rgba(40,54,154,.15);
     --warn: #C8551E; --ok: #2E7D4F; --bg: #FFFFFF; --side: #F6F7FC;
   }
   * { box-sizing: border-box; }
@@ -88,9 +88,9 @@
   .tag.w { background: var(--warn); color: #fff; }
   .split { display: block; }
   /* The form slides in on the right wherever the list is scrolled; the list stays where it was. */
-  .drawer-bg { position: fixed; inset: 0; background: rgba(31,43,142,.22); z-index: 20; cursor: pointer; }
+  .drawer-bg { position: fixed; inset: 0; background: rgba(40,54,154,.22); z-index: 20; cursor: pointer; }
   .panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(600px, 100vw); overflow: auto; background: #fff; z-index: 21;
-    padding: 22px 26px 40px; box-shadow: -12px 0 40px rgba(31,43,142,.18); animation: slide .18s ease-out; }
+    padding: 22px 26px 40px; box-shadow: -12px 0 40px rgba(40,54,154,.18); animation: slide .18s ease-out; }
   @keyframes slide { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
   .panel h2:first-child { margin-top: 0; }
   .card { border: 1.5px solid var(--rule); border-radius: 14px; padding: 14px 16px; }

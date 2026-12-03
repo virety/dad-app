@@ -1,8 +1,8 @@
 {
- "versionCode": 61,
- "versionName": "1.60",
- "notes": "Привели текст меню к одному тёмно-синему цвету и добавили недостающие описания блюд и десертов.",
- "apk": "https://github.com/virety/dad-app/releases/download/v1.60/DAD.apk",
+ "versionCode": 62,
+ "versionName": "2.0.0",
+ "notes": "В карточках блюд видно полное описание. Фирменный синий стал немного светлее.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v2.0.0/DAD.apk",
  "size": 28732292,
  "date": "2026-12-04"
 }

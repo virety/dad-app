@@ -20,7 +20,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
   :root {
-    --blue: #1F2B8E; --tint: #EEF0FA; --muted: #7F86BC; --rule: #C9CDEA; --hair: rgba(31,43,142,.15);
+    --blue: #28369A; --tint: #EEF0FA; --muted: #7F86BC; --rule: #C9CDEA; --hair: rgba(40,54,154,.15);
     --warn: #C8551E; --bg: #FFFFFF;
     --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
   }
@@ -137,7 +137,7 @@
   .tabs button.on { color: var(--blue); }
   .tabs .count { position: absolute; top: 0; left: calc(50% + 6px); background: var(--blue); color: #fff; font-size: 12px; font-weight: 800; border-radius: 999px; padding: 1px 5px; }
   .sheet { position: fixed; inset: 0; background: #fff; z-index: 30; overflow-y: auto; animation: up .22s ease-out; }
-  .extras { position: fixed; inset: 0; z-index: 40; background: rgba(31,43,142,.35); display: flex; align-items: flex-end; }
+  .extras { position: fixed; inset: 0; z-index: 40; background: rgba(40,54,154,.35); display: flex; align-items: flex-end; }
   .extras .panel { width: 100%; max-width: 560px; margin: 0 auto; background: #fff; border-radius: 20px 20px 0 0; padding: 20px 16px calc(16px + var(--safe-b)); animation: up .22s ease-out; }
   .extras .panel.tall { height: 88vh; display: flex; flex-direction: column; gap: 10px; }
   .extras .list { flex: 1; overflow-y: auto; }
@@ -148,6 +148,9 @@
   .sheet.has-cart-summary .body { padding-bottom: calc(150px + var(--safe-b)); }
   .close { position: fixed; top: calc(var(--safe-t) + 12px); left: 12px; width: 44px; height: 44px; border-radius: 50%; background: #fff; display: grid; place-items: center; box-shadow: 0 2px 10px rgba(0,0,0,.12); z-index: 31; font-size: 25px; }
   .sheet h3 { font-weight: 900; font-size: 34px; line-height: 1.1; text-transform: uppercase; margin: 8px 0 2px; }
+  .item-description { margin: 10px 0 0; font-size: .875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* Move a compound to the next line intact when it fits there. Exceptionally long words remain readable. */
+  .item-description .whole-word { display: inline-block; max-width: 100%; white-space: normal; vertical-align: top; }
   .table { border-top: 1.5px solid var(--blue); }
   .table div { display: flex; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--hair); font-size: 16px; }
   .order-status { gap: 10px; }
@@ -212,7 +215,7 @@
     .page.wide .chips { top: 128px; }
     .page.wide .heading { scroll-margin-top: 225px; }
     .page.wide .search { max-width: 720px; margin-left: auto; margin-right: auto; }
-    .sheet { background: rgba(31,43,142,.25); }
+    .sheet { background: rgba(40,54,154,.25); }
     .sheet .hero, .sheet .body { max-width: 640px; margin-left: auto; margin-right: auto; background: #fff; }
     .sheet .hero { margin-top: 24px; border-radius: 18px 18px 0 0; }
     .sheet { cursor: pointer; } .sheet .hero, .sheet .body { cursor: auto; }
@@ -971,7 +974,7 @@ function renderPhotoCredits() {
 function renderMenu() {
   if (!S.menu) return `<div class="page">${topBar()}<div class="empty"><div class="logo big">DAD</div></div></div>`;
   const q = S.query.trim().toLowerCase();
-  const search = `<label class="search"><svg width="22" height="22" viewBox="0 0 24 24" fill="#1F2B8E"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+  const search = `<label class="search"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
     <input id="q" type="search" enterkeyhint="search" placeholder="${t("Поиск по меню", "Search the menu")}" value="${esc(S.query)}">
     ${S.query ? `<button class="icon-btn" data-act="clear" aria-label="${t("Очистить", "Clear")}">✕</button>` : ""}</label>`;
   let body;
@@ -1079,7 +1082,7 @@ function renderItem() {
       <div><h3 class="word-label">${productText(L(item.name))}</h3>${S.lang === "ru" ? `<div class="muted word-label">${productText(item.name.en)}</div>` : ""}
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
         ${promo ? `<div class="warn" style="font-weight:800;margin-top:8px"><span class="pct">−${promo.percent}%</span> ${esc(promoTitle(promo))} · ${promoHours(promo)}</div>` : ""}
-        ${item.description ? `<p class="word-label" style="margin:10px 0 0;font-size:14px">${productText(L(item.description))}</p>` : ""}
+        ${item.description ? `<p class="item-description">${productText(L(item.description))}</p>` : ""}
         ${addonsFor(item).length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(addonsFor(item)).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
       ${isCut(item) ? renderCakeChoices(item, variants, st)
@@ -1561,7 +1564,7 @@ function render() {
     else street.removeAttribute("aria-activedescendant");
   }
   const qr = document.getElementById("qr");
-  if (qr && !qr.firstChild && window.QRCode) new QRCode(qr, { text: qr.dataset.link, width: 212, height: 212, colorDark: "#1F2B8E", colorLight: "#FFFFFF" });
+  if (qr && !qr.firstChild && window.QRCode) new QRCode(qr, { text: qr.dataset.link, width: 212, height: 212, colorDark: "#28369A", colorLight: "#FFFFFF" });
   if (!window.morphdom) window.scrollTo(0, keepScroll);
 }
 function toast(text) {
