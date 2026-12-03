@@ -103,6 +103,14 @@
   textarea.field { resize: vertical; min-height: 52px; }
   .stack { display: flex; flex-direction: column; gap: 12px; }
   .label { font-weight: 900; font-size: 16px; text-transform: uppercase; margin: 6px 0 0; }
+  .cake-choice, .cake-preorder { display: grid; gap: 8px; }
+  .cake-choice .label { margin: 0; }
+  .cake-choice .chip, .cake-preorder .chip { min-height: 44px; }
+  .cake-preorder { padding: 14px; border-radius: 14px; background: var(--tint); }
+  .cake-preorder h4, .cake-preorder p { margin: 0; }
+  .cake-preorder h4 { font-size: 15px; font-weight: 800; }
+  .cake-preorder .chip { background: #fff; }
+  .cake-preorder .chip.on { background: var(--blue); }
   .delivery-field { display: grid; gap: 5px; min-width: 0; }
   .dessert-push { margin: 16px 0; }
   .dessert-push .note { margin: 0; }
@@ -320,7 +328,15 @@ const diameterText = (a) => `Ø ${a} ${unit("diameter")}`;
 const CAKE_CATEGORIES = new Set(["custards", "cream-cheese"]);
 const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "raspberry-pistachio"]);
 const CAKE_DIAMETERS = [18, 25];
-const offeredVariants = (item) => item.variants.filter(v => v.unit !== "diameter" || v.price != null);
+const cakeMultiplier = (amount) => amount === 18 ? 2 : 3;
+const isCakePreorder = (variant) => variant?.unit === "diameter";
+const cakePreorderPrice = (id, variant, flavor) => {
+  if (variant.price === undefined) return null;
+  const whole = flavor ? S.prices[id + ":" + flavor]?.[1] : null;
+  return whole == null ? variant.price : whole * cakeMultiplier(variant.amount);
+};
+const offeredVariants = (item) => item.variants.filter(v => !isCakePreorder(v) || v.price != null
+  || item.flavors?.some(f => cakePreorderPrice(item.id, v, f.id) != null));
 const isCut = (item) => item.variants.some(v => v.unit === "cut");
 // A quarter for those: guests take it most often.
 const defVariant = (item) => item.variants.find(v => v.unit === "cut" && v.amount === 4) || offeredVariants(item)[0];
@@ -440,7 +456,7 @@ async function api(path, { method = "GET", body, token, prefer } = {}) {
   if (!r.ok) {
     const m = text.match(/unavailable:([\w,:-]+)/);
     const e = new ApiError(text);
-    e.code = m ? "unavailable" : (text.match(/"message":"(closed|paused|bad_time|bad_phone|delivery_preorder_only|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/) || [])[1] || (r.status + "");
+    e.code = m ? "unavailable" : (text.match(/"message":"(closed|paused|bad_time|bad_phone|cake_preorder_required|insufficient_stock|delivery_preorder_only|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/) || [])[1] || (r.status + "");
     if (m) e.ids = m[1].split(",");
     e.status = r.status; e.text = text;
     throw e;
@@ -509,12 +525,13 @@ function merge() {
   for (const section of m.sections) for (const category of section.categories) for (const item of category.items) {
     const p = S.prices[item.id];
     if (p) for (const v of item.variants) if (p[v.amount] != null) v.price = p[v.amount];
-    const cuts = item.variants.filter(v => v.unit === "cut");
-    if (section.id !== "desserts" || !CAKE_CATEGORIES.has(customCategories.get(item.id) || category.id) || CAKE_EXCLUSIONS.has(item.id) || !cuts.length) continue;
-    const base = cuts.find(v => v.amount === 1) || cuts[0];
+    const whole = item.variants.find(v => v.unit === "cut" && v.amount === 1);
+    if (!whole || section.id !== "desserts" || !CAKE_CATEGORIES.has(customCategories.get(item.id) || category.id) || CAKE_EXCLUSIONS.has(item.id)) continue;
+    const wholePrice = whole.price ?? item.price ?? null;
     for (const amount of CAKE_DIAMETERS) {
       if (item.variants.some(v => v.amount === amount)) continue;
-      item.variants.push({ amount, unit: "diameter", price: p?.[amount] ?? null, allergens: base.allergens, mayContain: base.mayContain });
+      item.variants.push({ amount, unit: "diameter", price: wholePrice == null ? null : wholePrice * cakeMultiplier(amount),
+        allergens: whole.allergens, mayContain: whole.mayContain });
     }
   }
   S.menu = m;
@@ -537,14 +554,11 @@ function openLinkedItem(id) {
 }
 const itemPrice = (item, v) => v.price ?? (v.unit === "diameter" ? null : item.price ?? null);
 // Stop-list by hand, and desserts counted on the counter that ran out (table stock).
-const diameterStockKey = (id, amount) => `${id}:diameter:${amount}`;
+const diameterStopKey = (id, amount) => `${id}:diameter:${amount}`;
 function available(id, flavor, variant) {
   const flavorKey = flavor && id + ":" + flavor;
   if (S.stop.has(id) || (flavorKey && S.stop.has(flavorKey))) return false;
-  if (variant?.unit === "diameter") {
-    const key = diameterStockKey(id, variant.amount);
-    return variant.price != null && !S.stop.has(key) && S.stock[key]?.left_units !== 0;
-  }
+  if (isCakePreorder(variant)) return cakePreorderPrice(id, variant, flavor) != null && !S.stop.has(diameterStopKey(id, variant.amount));
   return S.stock[id]?.left_units !== 0 && (!flavorKey || S.stock[flavorKey]?.left_units !== 0);
 }
 const itemAvailable = (item) => offeredVariants(item).some(v => item.flavors?.length
@@ -678,6 +692,7 @@ function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
   store.set("cart", S.cart);
 }
 const cartCount = () => S.cart.reduce((a, l) => a + l.quantity, 0);
+const hasCakePreorder = () => S.cart.some(isCakePreorder);
 const variantCartCount = (item, variant, flavor) => S.cart.reduce((count, line) => count + (
   line.id === item.id && line.amount === variant.amount && (line.milk || null) === (variant.milk || null)
     && (line.flavor || null) === (flavor || null) ? line.quantity : 0), 0);
@@ -732,7 +747,7 @@ function promoFor(item) {
     && (p.targets.includes("item:" + item.id) || p.targets.includes("cat:" + cat))).sort((a, b) => b.percent - a.percent)[0];
   if (!best) return null;
   // A pre-order picked at checkout: only when the promotion is on then too, the same day.
-  const c = S.checkout, at = S.tab === "order" && (isDeliveryCheckout(c) || c.later || !isOpen()) && c.slot ? new Date(c.slot) : null;
+  const c = S.checkout, at = S.tab === "order" && (isDeliveryCheckout(c) || hasCakePreorder() || c.later || !isOpen()) && c.slot ? new Date(c.slot) : null;
   return !at || (at.toISOString().slice(0, 10) === now.toISOString().slice(0, 10) && promoOn(best, at)) ? best : null;
 }
 const promoTitle = (p) => S.lang !== "ru" && p.title_en ? p.title_en : p.title;
@@ -742,7 +757,7 @@ function promoHours(p) {
 }
 
 // ── What is left on the counter: pieces, or 1/24 of a whole for desserts by the slice (1/8 = 3, 1/4 = 6) ──
-const stockOf = (id, flavor, variant) => variant?.unit === "diameter" ? S.stock[diameterStockKey(id, variant.amount)] || null
+const stockOf = (id, flavor, variant) => isCakePreorder(variant) ? null
   : (flavor && S.stock[id + ":" + flavor]) || S.stock[id] || null;
 const stockUnits = (row, amount) => row.cut ? Math.ceil(24 / Math.max(amount, 1)) : 1;
 /** This many more of a portion are left, counting what is in the cart already. */
@@ -758,11 +773,6 @@ function overStock() {
   return new Set(S.cart.filter(l => { const row = stockOf(l.id, l.flavor, resolve(l)?.v); if (!row) return false;
     used[row.item_id] = (used[row.item_id] || 0) + stockUnits(row, l.amount) * l.quantity; return used[row.item_id] > row.left_units; }).map(lineKey));
 }
-function stockText(row) {
-  if (!row.cut) return row.left_units + " " + t("шт", "pcs");
-  const whole = Math.floor(row.left_units / 24), e = Math.floor((row.left_units % 24) / 3);
-  return whole && e ? `${whole} ${t("целый и", "whole and")} ${e}/8` : whole ? `${whole} ${t(whole === 1 ? "целый" : "целых", "whole")}` : `${e}/8`;
-}
 
 // A sort with its own price (tea: prices row «loose-tea:assam»), else the item's price; sortPrice with the promotion.
 // Plant or lactose-free milk costs extra (settings 'milk_extra', set by the owner); a promotion does not touch it.
@@ -772,7 +782,7 @@ const milkExtraOf = (amount, milk) => !milk || milk === "regular" ? 0
 // The drink's own price on another milk, per size (prices «cappuccino:alt»), typed by the owner; else the general extra.
 const altPrice = (item, v) => v.milk && v.milk !== "regular" ? S.prices[item.id + ":alt"]?.[v.amount] ?? null : null;
 const milkExtra = (v, item) => item && altPrice(item, v) != null ? 0 : milkExtraOf(v.amount, v.milk);
-const basePrice = (item, v, flavor) => v.unit === "diameter" ? itemPrice(item, v)
+const basePrice = (item, v, flavor) => isCakePreorder(v) ? cakePreorderPrice(item.id, v, flavor)
   : altPrice(item, v) ?? (flavor && S.prices[item.id + ":" + flavor]?.[v.amount]) ?? itemPrice(item, v);
 const fullSortPrice = (item, v, flavor) => { const p = basePrice(item, v, flavor); return p == null ? null : p + milkExtra(v, item); };
 const sortPrice = (item, v, flavor) => { const p = basePrice(item, v, flavor), pr = p != null && promoFor(item); return p == null ? null : (pr ? Math.round(p * (100 - pr.percent) / 100) : p) + milkExtra(v, item); };
@@ -898,7 +908,7 @@ function itemRow(item) {
   const p = from ? Math.min(...sortPrices) : bySize ? Math.min(...sizePrices) : sortPrice(item, v, null);
   const promo = ok && p != null ? promoFor(item) : null;
   const fullP = promo ? (from ? Math.min(...(item.flavors || []).map(f => fullSortPrice(item, v, f.id)).filter(x => x != null)) : fullSortPrice(item, v, null)) : null;
-  const sizes = isCut(item) ? offeredVariants(item).map(v => v.unit === "diameter" ? diameterText(v.amount) : cutText(v.amount)).join(" · ")
+  const sizes = isCut(item) ? offeredVariants(item).filter(v => v.unit === "cut").map(v => cutText(v.amount)).join(" · ")
     : [...new Set(item.variants.map(v => v.amount))].join(" / ") + " " + unit(v.unit);
   const whole = isCut(item) ? item.variants.find(v => v.amount === 1) : null, wp = whole ? sortPrice(item, whole, null) : null;
   const meta = v.unit === "pc" ? "" : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
@@ -981,6 +991,29 @@ function renderCustomization(variant, selection) {
   </div>`;
 }
 
+function renderCakeChoices(item, variants, st) {
+  const regular = variants.filter(v => v.unit === "cut");
+  const preorders = variants.filter(isCakePreorder);
+  const standardDiameter = item.variants.some(isCakePreorder);
+  const chip = (variant, label) => {
+    const selected = variant.amount === st.size;
+    const fitsFlavor = flavor => available(item.id, flavor, variant) && fits(item, variant, flavor, 1);
+    const enabled = !st.flavor && item.flavors?.length ? item.flavors.some(f => fitsFlavor(f.id)) : fitsFlavor(st.flavor);
+    return `<button class="chip ${selected ? "on" : ""}" data-size="${variant.amount}" aria-pressed="${selected}" ${enabled ? "" : "disabled"}>${label}</button>`;
+  };
+  return `<div class="cake-choice"><div class="label">${t("Порция", "Portion")}</div>
+    <div class="wrap">${regular.map(v => {
+      const label = cutText(v.amount);
+      const diameter = standardDiameter && v.amount === 1 ? ` · ${diameterText(14)}` : "";
+      return chip(v, label[0].toUpperCase() + label.slice(1) + diameter);
+    }).join("")}</div>
+  </div>${preorders.length ? `<div class="cake-preorder" role="group" aria-label="${t("Диаметры по предзаказу", "Pre-order diameters")}">
+    <h4>${t("Другие диаметры по предзаказу", "More sizes for pre-order")}</h4>
+    <p class="note">${t("Выберите дату и время при оформлении.", "Choose a date and time at checkout.")}</p>
+    <div class="wrap">${preorders.map(v => chip(v, diameterText(v.amount))).join("")}</div>
+  </div>` : ""}`;
+}
+
 function renderItem() {
   const item = S.item && findItem(S.item.id);
   if (!item) return "";
@@ -996,7 +1029,7 @@ function renderItem() {
   const excluded = excludedComponents(v, st);
   const nutrition = portionNutrition(v, excluded);
   const chosenExtra = addonsFor(item).filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
-  const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null, left = stockOf(item.id, st.flavor, v);
+  const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null;
   const isAvailable = available(item.id, st.flavor, v);
   const p = sortPrice(item, v, st.flavor) == null ? null : sortPrice(item, v, st.flavor) + chosenExtra;
   const ok = isAvailable && enough && (!item.flavors?.length || st.flavor);
@@ -1011,15 +1044,10 @@ function renderItem() {
       <div><h3>${esc(L(item.name))}</h3>${S.lang === "ru" ? `<div class="muted">${esc(item.name.en)}</div>` : ""}
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
         ${promo ? `<div class="warn" style="font-weight:800;margin-top:8px"><span class="pct">−${promo.percent}%</span> ${esc(promoTitle(promo))} · ${promoHours(promo)}</div>` : ""}
-        ${left && itemAvailable(item) && left.left_units > 0 && left.left_units <= (left.cut ? 24 : 5) ? `<div class="warn" style="font-weight:700;margin-top:6px">${t("Осталось на витрине: ", "Left on the counter: ")}${stockText(left)}</div>` : ""}
         ${item.description ? `<p style="margin:10px 0 0;font-size:14px">${esc(L(item.description))}</p>` : ""}
         ${addonsFor(item).length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(addonsFor(item)).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
-      ${isCut(item) ? `<div class="label">${t("Порция", "Portion")}</div><div class="wrap">${variants.map(c => {
-        const cp = sortPrice(item, c, null), l = c.unit === "diameter" ? diameterText(c.amount) : cutText(c.amount);
-        const enabled = available(item.id, st.flavor, c) && fits(item, c, st.flavor, 1);
-        return `<button class="chip ${c.amount === st.size ? "on" : ""}" data-size="${c.amount}" ${enabled ? "" : "disabled"}>${l[0].toUpperCase() + l.slice(1)}${cp != null ? " · " + price(cp) : ""}</button>`;
-      }).join("")}</div>`
+      ${isCut(item) ? renderCakeChoices(item, variants, st)
         : sizes.length > 1 ? `<div class="label">${t("Объём", "Size")}</div><div class="wrap">${sizes.map(s => `<button class="chip ${s === st.size ? "on" : ""}" data-size="${s}">${s} ${unit(item.variants[0].unit)}</button>`).join("")}</div>` : ""}
       ${addonsFor(item).length ? `<div class="label">${t("Добавки", "Add-ons")}</div>
         ${(st.addons || []).length ? `<div class="wrap">${addonsFor(item).filter(a => st.addons.includes(a.id)).map(a =>
@@ -1047,8 +1075,8 @@ function renderItem() {
       ? `<button data-tab="order">${t("К корзине", "Go to cart")}</button>` : ""}</div>
       <div class="in"><div class="qty"><button data-act="minus">−</button><span>${st.qty}</span><button data-act="plus">+</button></div>
       <button class="btn" id="item-add" data-act="add" ${ok ? "" : "disabled"}>${item.flavors && !st.flavor ? (item.choice ? t("Выберите ", "Choose a ") + L(item.choice).toLowerCase() : groups.some(Boolean) ? t("Выберите сорт", "Choose a tea") : t("Выберите вкус", "Choose a flavor"))
-        : !isAvailable ? t("Нет в наличии", "Out of stock") : !enough ? t("Столько не осталось", "Not that many left")
-          : (inCart ? t("Добавить ещё", "Add more") : t("В заказ", "Add to order")) + (p != null ? " · " + price(p * st.qty) : "")}</button></div></div>
+        : !isAvailable ? t("Нет в наличии", "Out of stock") : !enough ? t("Уменьшите количество", "Reduce quantity")
+          : (isCakePreorder(v) ? t("В предзаказ", "Add to pre-order") : inCart ? t("Добавить ещё", "Add more") : t("В заказ", "Add to order")) + (p != null ? " · " + price(p * st.qty) : "")}</button></div></div>
   </div>`;
 }
 
@@ -1242,6 +1270,7 @@ function renderCart() {
   if (!S.cart.length) return `<div class="page">${topBar()}<h1>${t("Мой заказ", "My order")}</h1>
     <div class="empty"><div class="logo big">DAD</div><b>${t("Заказ пуст", "Your order is empty")}</b><p>${t("Добавьте позиции из меню", "Add something from the menu")}</p></div></div>`;
   const total = cartTotal();
+  const over = overStock();
   const lines = S.cart.map((l, i) => {
     const r = resolve(l);
     if (!r) return l.unit === "diameter" ? `<div class="row"><div class="info"><span class="name">${esc(L(l.name) || t("Торт", "Cake"))}</span>
@@ -1249,14 +1278,14 @@ function renderCart() {
       <button class="link" data-remove-diameter="${i}">${t("Убрать", "Remove")}</button></div>` : "";
     const f = r.item.flavors?.find(f => f.id === l.flavor);
     const p = unitPrice(l, r), extras = addonsOf(l);
-    const details = [r.v.unit === "cut" ? cutText(r.v.amount) : r.v.unit === "diameter" ? diameterText(r.v.amount) : r.v.unit !== "pc" ? r.v.amount + " " + unit(r.v.unit) : null, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
-    const ok = available(l.id, l.flavor, r.v), over = overStock().has(lineKey(l));
+    const details = [r.v.unit === "cut" ? cutText(r.v.amount) : isCakePreorder(r.v) ? diameterText(r.v.amount) + t(" · предзаказ", " · pre-order") : r.v.unit !== "pc" ? r.v.amount + " " + unit(r.v.unit) : null, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
+    const ok = available(l.id, l.flavor, r.v);
     const removed = excludedComponents(r.v, l).map(component => L(component.name)).filter(Boolean);
     return `<div class="row cart-line">${thumb(l.id)}<div class="info"><span class="name">${esc(L(r.item.name))}</span><span class="meta">${esc(details)}</span>
       ${extras.length ? `<span class="meta" style="color:var(--blue);font-weight:600">+ ${esc(extras.map(a => addonName(a).toLowerCase()).join(", "))}</span>` : ""}
       ${renderRemovedIngredients(removed)}
       ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
-      ${ok ? (over ? `<span class="out">${t("Столько не осталось — уменьшите", "Not that many left — reduce it")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
+      ${ok ? (over.has(lineKey(l)) ? `<span class="out">${t("Уменьшите количество", "Reduce quantity")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">${p != null ? `<span class="price">${price(p * l.quantity)}</span>` : ""}
       <div class="qty" style="height:36px"><button data-dec="${i}" style="height:34px;width:34px">−</button><span>${l.quantity}</span><button data-inc="${i}" style="height:34px;width:34px">+</button></div></div></div>`;
   }).join("");
@@ -1268,12 +1297,13 @@ function renderCart() {
 
 function checkoutSchedule(c) {
   const delivery = isDeliveryCheckout(c);
-  const asap = !delivery && isOpen();
+  const cakePreorder = hasCakePreorder();
+  const asap = !delivery && !cakePreorder && isOpen();
   const pre = c.later || !asap;
   const all = pre ? slots(delivery ? DELIVERY_DAYS : PREORDER_DAYS) : [];
   const day = Math.max(0, Math.min(c.day, all.length - 1));
   const slot = all[day]?.find(time => time.getTime() === c.slot);
-  return { asap, pre, all, day, slot };
+  return { asap, pre, all, day, slot, cakePreorder };
 }
 
 function renderDeliveryAddress(address) {
@@ -1312,7 +1342,7 @@ function renderCheckout() {
     : ""}
     <p style="font-weight:600;font-size:14px">${t("Войдите или зарегистрируйтесь по номеру телефона. При регистрации понадобится подтверждение в Telegram.", "Sign in or register with your phone number. New accounts require verification in Telegram.")}</p>${accountForm()}`;
   if (S.paused) return heading + paused;
-  const { asap, pre, all, day, slot } = checkoutSchedule(c);
+  const { asap, pre, all, day, slot, cakePreorder } = checkoutSchedule(c);
   const byQr = delivery || c.sbpEarlyAccess;
   const address = delivery ? deliveryAddressText(c.address) : "";
   const preparationChanged = S.cart.some(l => cartPreparationChanged(l, resolve(l)?.v));
@@ -1330,10 +1360,11 @@ function renderCheckout() {
     <input class="field" id="c-name" placeholder="${t("Ваше имя", "Your name")}" value="${esc(c.name)}">
     <div class="note">${t("Телефон", "Phone")}: ${esc(phoneText(guestPhone()))} · ${t("бариста позвонит, если с заказом что-то не так", "the barista calls if something is wrong")}</div>
     <textarea class="field" id="c-comment" rows="2" placeholder="${t("Комментарий (необязательно)", "Comment (optional)")}">${esc(c.comment)}</textarea>
-    ${asap || delivery ? "" : `<div class="warn small" style="font-weight:600">${t("Сейчас мы закрыты — можно оформить предзаказ ко времени.", "We are closed now — you can pre-order for a later time.")} ${hoursStatus()}</div>`}
+    ${asap || delivery || cakePreorder ? "" : `<div class="warn small" style="font-weight:600">${t("Сейчас мы закрыты — можно оформить предзаказ ко времени.", "We are closed now — you can pre-order for a later time.")} ${hoursStatus()}</div>`}
     ${delivery ? `${renderDeliveryAddress(c.address)}
       <div class="label">${t("К какому времени приготовить", "When to have it ready")}</div>`
-      : `<div class="wrap">${asap ? `<button class="chip ${pre ? "" : "on"}" data-act="asap">${t("Как можно скорее", "As soon as possible")}</button>` : ""}<button class="chip ${pre ? "on" : ""}" data-act="later">${t("Ко времени", "For a time")}</button></div>`}
+      : cakePreorder ? "" : `<div class="wrap">${asap ? `<button class="chip ${pre ? "" : "on"}" data-act="asap">${t("Как можно скорее", "As soon as possible")}</button>` : ""}<button class="chip ${pre ? "on" : ""}" data-act="later">${t("Ко времени", "For a time")}</button></div>`}
+    ${cakePreorder ? `<div class="note">${t("Выберите дату и время предзаказа для всего заказа.", "Choose a pre-order date and time for the whole order.")}</div>` : ""}
     ${all.length ? `<div class="wrap">${all.map((list, i) => `<button class="chip ${i === day ? "on" : ""}" data-day="${i}">${dayName(list[0])}</button>`).join("")}</div>
       <div class="chips" style="position:static;padding-top:0">${all[day].map(s => `<button class="chip ${slot === s ? "on" : ""}" data-slot="${s.getTime()}">${hhmm(s)}</button>`).join("")}</div>` : ""}
     ${delivery ? `<div class="note">${t("Доставка Яндекс Go. Сначала оплатите заказ по QR. Когда заказ будет готов, бариста позвонит и согласует стоимость доставки. Доставка оплачивается отдельно после согласования.",
@@ -1504,6 +1535,8 @@ function toast(text) {
 const errorText = (e) => ({
   closed: t("Кофейня сейчас закрыта", "The café is closed now"), paused: t("Приём заказов временно приостановлен", "Orders are paused for now"),
   bad_time: t("Это время уже недоступно — выберите другое", "That time is no longer available — pick another"),
+  cake_preorder_required: t("Выберите дату и время предзаказа.", "Choose a pre-order date and time."),
+  insufficient_stock: t("Такое количество недоступно. Уменьшите количество и попробуйте снова.", "That quantity is unavailable. Reduce it and try again."),
   delivery_preorder_only: t("Выберите время для предзаказа с доставкой.", "Choose a time for your delivery pre-order."),
   omission_unavailable: t("Состав блюда изменился. Обновите меню и проверьте позицию в заказе.", "The recipe has changed. Refresh the menu and check the item in your order."),
   diameter_unavailable: t("Этот размер торта больше недоступен. Обновите меню и проверьте корзину.", "This cake size is no longer available. Refresh the menu and check your cart."),
@@ -1692,6 +1725,7 @@ document.addEventListener("click", async (e) => {
     l.quantity += d.inc ? 1 : -1;
     if (l.quantity <= 0) S.cart.splice(i, 1); else l.quantity = Math.min(20, l.quantity);
     if (!S.cart.length) c.sbpEarlyAccess = false;
+    c.error = null;
     store.set("cart", S.cart); render(); return;
   }
   if (d.open) {
@@ -1802,7 +1836,7 @@ document.addEventListener("click", async (e) => {
     case "signout": saveSession(null); S.history = []; c.sbpEarlyAccess = false; setRef(null); render(); break;
     case "place": {
       if (c.busy || !guestPhone() || S.paused) break;
-      if (S.cart.some(l => (l.unit === "diameter" && !cartLineAvailable(l)) || cartPreparationChanged(l, resolve(l)?.v))) { render(); break; }
+      if (S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0) { render(); break; }
       const { pre, slot } = checkoutSchedule(c);
       const delivery = isDeliveryCheckout(c), address = delivery ? deliveryAddressText(c.address) : "";
       if ((pre && !slot) || (delivery && (!address || deliveryAddressTooLong(address)))) { render(); break; }
@@ -1821,6 +1855,7 @@ document.addEventListener("click", async (e) => {
         S.pay = payment === "sbp_early" && S.myOrder?.id === id && canPayEarly(S.myOrder) ? true : null;
       } catch (err) {
         if (err.code === "unavailable") { err.ids.forEach(id => S.stop.add(id)); }
+        if (err.code === "insufficient_stock") await loadServer();
         if (err.code === "paused") { S.paused = true; }
         if (err.code === "bad_time") c.slot = null;
         if (err.code === "login_required") { saveSession(null); c.sbpEarlyAccess = false; }

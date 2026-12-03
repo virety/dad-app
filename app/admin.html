@@ -123,6 +123,7 @@ const price = (p) => p == null ? "—" : Number(p).toLocaleString("ru-RU") + " �
 const cutText = (a) => a === 1 ? "целиком" : "1/" + a;
 const unitText = (u) => u === "ml" ? "мл" : u === "pc" ? "шт" : u === "diameter" ? "см" : u === "cut" ? "" : "г";
 const CAKE_DIAMETERS = [18, 25];
+const cakeMultiplier = (amount) => amount === 18 ? 2 : 3;
 const CAKE_CATEGORIES = new Set(["custards", "cream-cheese"]);
 const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "raspberry-pistachio"]);
 const CASSEROLE = "c1794787945", MOCHI_CHEESE = "c1795649043";
@@ -279,8 +280,8 @@ const amounts = (item) => [...new Set(item.variants.map(v => v.amount))];
 const priceOf = (item, amount, flavor) => (flavor && S.prices[item.id + ":" + flavor]?.[amount])
   ?? S.prices[item.id]?.[amount] ?? item.variants.find(v => v.amount === amount)?.price ?? item.price ?? null;
 const isCut = (item) => item.variants.some(v => v.unit === "cut");
-const cakeSizes = (row) => cakeSizesAllowed(row.section, row.category, row.item.id) && isCut(row.item)
-  ? CAKE_DIAMETERS.filter(a => S.prices[row.item.id]?.[a] != null) : [];
+const cakeSizes = (row) => cakeSizesAllowed(row.section, row.category, row.item.id)
+  && row.item.variants.some(variant => variant.unit === "cut" && variant.amount === 1) ? CAKE_DIAMETERS : [];
 const amountText = (item, a) => { const v = item.variants.find(v => v.amount === a); return v.unit === "cut" ? cutText(a) : v.unit === "pc" ? "шт" : a + " " + unitText(v.unit); };
 
 // ── Shell ───────────────────────────────────────────────────────────────────
@@ -335,8 +336,9 @@ function renderMenu() {
     if (!list.length) continue;
     html += `<tr class="cat"><td colspan="4">${esc(s.title)} · ${esc(c.title)}</td></tr>` + list.map(r => {
       const it = r.item, photo = photoUrl(it.id);
+      const whole = priceOf(it, 1);
       const prices = [...amounts(it).map(a => `${amountText(it, a)} ${price(priceOf(it, a))}`),
-        ...cakeSizes(r).map(a => `${cakeSizeText(a)} ${price(S.prices[it.id]?.[a])}`)].join(" · ");
+        ...cakeSizes(r).map(a => `${cakeSizeText(a)} ${price(whole == null ? null : whole * cakeMultiplier(a))}`)].join(" · ");
       const stopped = S.stop.has(it.id), left = S.stock[it.id];
       return `<tr class="click" data-edit="${esc(it.id)}"><td style="width:56px">${photo ? `<img class="thumb" src="${esc(thumbUrl(it.id))}" data-full="${esc(photo)}" loading="lazy" alt="" onerror="if(this.src!==this.dataset.full)this.src=this.dataset.full;else this.style.visibility='hidden'">` : `<div class="thumb"></div>`}</td>
         <td><b>${esc(it.name.ru)}</b>${it.hidden ? '<span class="tag w">скрыто</span>' : ""}${stopped ? '<span class="tag w">стоп</span>' : ""}${!r.bundled ? '<span class="tag">добавлено</span>' : r.edited ? '<span class="tag">изменено</span>' : ""}
@@ -380,7 +382,7 @@ function renderEditor() {
   const e = S.edit, it = e.row?.item, typed = e.typed || {};
   const v = (id, fallback) => esc(typed[id] ?? fallback ?? "");
   const secs = sections(), cats = secs.find(s => s.id === e.section)?.categories || [];
-  const diameters = cakeSizesAllowed(e.section, e.category, it?.id) && (e.simple ? e.unit === "cut" : isCut(it)) ? CAKE_DIAMETERS : [];
+  const hasPreorders = cakeSizesAllowed(e.section, e.category, it?.id) && e.unit === "cut" && e.portions.includes(1);
   const flavors = it?.flavors || [];
   const units = e.section === "desserts" ? [["pc", "штучно / целиком"], ["cut", "порциями"]] : [["g", "граммы"], ["ml", "мл"], ["pc", "штука"]];
   // One price per portion of a cake, per size of a drink, or one for a single serving ("one").
@@ -416,9 +418,7 @@ function renderEditor() {
       <label class="f">Аллергены</label><div class="chips">${Object.entries(ALLERGENS).map(([k, t]) => `<button class="chip ${e.allergens.has(k) ? "on" : ""}" data-allergen="${k}">${t}</button>`).join("")}</div>`
       : `<p class="note">У этого напитка несколько объёмов или видов молока: КБЖУ и аллергены остаются как в меню.</p>`}
     <h2>Цены, ₽</h2><div class="grid3">${priceFields.map(([a, label, p]) => `<div><label class="f">${esc(label)}</label><input class="field" type="number" min="0" id="e-price-${a}" value="${v("e-price-" + a, p)}"></div>`).join("")}</div>
-    ${diameters.length ? `<h2>Целые торты по диаметру</h2><div class="grid3">${diameters.map(a => `<div><label class="f" for="e-diameter-${a}">${cakeSizeText(a)}</label>
-      <input class="field" type="number" min="0" id="e-diameter-${a}" value="${v(`e-diameter-${a}`, S.prices[it?.id]?.[a])}"></div>`).join("")}</div>
-      <p class="note">Заполните цену, чтобы предложить этот диаметр в меню. Остаток укажите отдельно во вкладке «Остатки и стоп-лист».</p>` : ""}
+    ${hasPreorders ? `<p class="note">Целиком — стандартный торт 14 см. Цена предзаказа рассчитывается автоматически: 18 см — ×2, 25 см — ×3.</p>` : ""}
     ${it && it.variants.some(x => x.milk && x.milk !== "regular") ? `<div class="grid3">${amounts(it).map(a => `<div><label class="f">${a} мл · на альт. молоке</label>
       <input class="field" type="number" min="0" id="e-alt-${a}" placeholder="как на обычном" value="${v("e-alt-" + a, S.prices[it.id + ":alt"]?.[a])}"></div>`).join("")}</div>
       <p class="note">Полная цена напитка на безлактозном, банановом, кокосовом или миндальном молоке. Пусто — как на обычном.</p>` : ""}
@@ -501,9 +501,6 @@ async function saveItem() {
   const priceRows = [], drop = [];
   const setPrice = (id, a, raw) => { const p = parseInt(raw); if (raw !== undefined && raw !== "" && !isNaN(p)) priceRows.push({ item_id: id, amount: a, price: p }); else if (raw === "") drop.push([id, a]); };
   for (const a of amounts(item)) setPrice(item.id, a, e.simple && e.unit !== "cut" ? t["e-price-one"] : t["e-price-" + a]);
-  if (cakeSizesAllowed(e.section, e.category, item.id) && isCut(item)) {
-    for (const a of CAKE_DIAMETERS) setPrice(item.id, a, t[`e-diameter-${a}`]);
-  }
   // The price on another milk, per size («cappuccino:alt»).
   for (const a of amounts(item)) {
     const raw = t["e-alt-" + a]; if (raw === undefined) continue;
@@ -571,7 +568,7 @@ const stockEntries = (row) => {
   return [
     { title: item.name.ru, key: item.id, counted: item.flavors?.length ? null : counted },
     ...(item.flavors || []).map(f => ({ title: "· " + f.name.ru, key: item.id + ":" + f.id, counted })),
-    ...cakeSizes(row).map(a => ({ title: "· " + cakeSizeText(a), key: item.id + ":diameter:" + a, counted: "pc" })),
+    ...cakeSizes(row).map(a => ({ title: "· " + cakeSizeText(a) + " · предзаказ", key: item.id + ":diameter:" + a, counted: null })),
   ];
 };
 function renderStock() {
@@ -622,7 +619,10 @@ function pastryIntakeEntries() {
 const intakeTime = new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Vladivostok", dateStyle: "short", timeStyle: "short" });
 const intakePortionText = (cut, portion) => !cut ? "шт." : portion === 1 ? "целый торт" : `порция 1/${portion}`;
 const intakePendingKey = () => "pastry-intake:" + S.session?.email;
-const pendingIntake = () => S.intake.pending || store.get(intakePendingKey(), null);
+function pendingIntake() {
+  const pending = S.intake.pending || store.get(intakePendingKey(), null);
+  return pending?.key?.includes(":diameter:") ? null : pending;
+}
 
 function renderIntakeRows(transfers, showEmployee) {
   return `<ul class="intake-history">${transfers.map(transfer => `<li>
