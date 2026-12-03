@@ -50,6 +50,24 @@
   .intake-history li { padding: 10px 0; border-bottom: 1px solid var(--hair); overflow-wrap: anywhere; }
   .intake-history-filters .chips { margin-bottom: 8px; }
   .intake-history-filters input { min-width: 0; min-height: 42px; }
+  .pastry-act-controls { align-items: end; flex-wrap: wrap; }
+  .pastry-act-controls .field { min-width: 0; min-height: 42px; }
+  .pastry-act-preview { max-width: 210mm; margin: 0 auto; padding: 20px 16px 40px; }
+  .pastry-act-toolbar { justify-content: space-between; flex-wrap: wrap; margin-bottom: 20px; }
+  .pastry-act-document { page: pastry-act; color: #171717; font: 14px/1.4 Arial, sans-serif; }
+  .pastry-act-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; column-gap: 12px; }
+  .pastry-act-heading h1 { margin: 0; font-size: 19px; font-weight: 700; text-transform: none; letter-spacing: normal; }
+  .pastry-act-heading time { margin: 3px 0 0 auto; white-space: nowrap; }
+  .pastry-act-address { margin: 2px 0 12px; }
+  .pastry-act-line { display: grid; grid-template-columns: 75px minmax(0, 1fr); gap: 8px; margin: 8px 0; }
+  .pastry-act-line span:last-child { min-height: 1.45em; padding-left: 6px; border-bottom: 1px solid; }
+  .pastry-act-table { table-layout: fixed; margin: 14px 0 0; }
+  .pastry-act-table th, .pastry-act-table td { border: 1px solid; padding: 4px; color: inherit; font-size: 12px; text-transform: none; }
+  .pastry-act-table th:not(:nth-child(2)), .pastry-act-table td:not(:nth-child(2)) { text-align: center; }
+  .pastry-act-table td:nth-child(2) { overflow-wrap: anywhere; }
+  .pastry-act-table tr, .pastry-act-signatures { break-inside: avoid; }
+  .pastry-act-signatures { margin-top: 16px; }
+  .pastry-act-signatures .pastry-act-line { margin: 13px 0; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -93,6 +111,14 @@
 
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } nav { position: static; height: auto; flex-direction: row; flex-wrap: wrap; } nav .who { display: none; } main { padding: 20px 16px; } .grid3 { grid-template-columns: 1fr 1fr; } }
   @media (max-width: 760px) { nav .who.pastry { display: block; flex-basis: 100%; } }
+  @page pastry-act { size: A4 portrait; margin: 15mm; }
+  @media print {
+    .pastry-act-toolbar { display: none; }
+    .pastry-act-preview { max-width: none; margin: 0; padding: 0; }
+    .pastry-act-document { color: #000; }
+    .pastry-act-heading { break-inside: avoid; }
+    .pastry-act-table th, .pastry-act-table td { padding: 1.6mm 2mm; font-size: 10pt; }
+  }
 </style>
 </head>
 <body>
@@ -137,6 +163,7 @@ const S = {
   query: "", edit: null, addon: null, promo: null, audience: null, stats: null, statsFrom: null, statsTo: null, credits: {},
   intake: { data: null, error: null, busy: false, key: "", portion: 1, fields: {} },
   pastryHistory: emptyPastryHistory(),
+  pastryAct: { day: "", busy: false, error: null, report: null },
   login: { text: "", password: "", error: null, busy: false },
 };
 
@@ -292,6 +319,10 @@ const TABS = [
 function render() {
   const root = document.getElementById("root");
   if (!S.session || !S.role) { root.innerHTML = renderLogin(); return; }
+  if (isAdmin() && S.tab === "intake" && S.pastryAct.report) {
+    root.innerHTML = renderPastryActPreview(S.pastryAct.report);
+    return;
+  }
   const tabs = TABS.filter(([id, , need]) => isPastry() ? id === "intake"
     : need === false || (need === true && isAdmin()) || (need === "owner" && S.role === "admin"));
   if (!tabs.some(t => t[0] === S.tab)) S.tab = tabs[0][0];
@@ -688,6 +719,78 @@ async function loadPastryHistory(more = false) {
 }
 
 const vlDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Vladivostok", year: "numeric", month: "2-digit", day: "2-digit" });
+
+function renderPastryActControls() {
+  const act = S.pastryAct, today = vlDate.format();
+  return `<section aria-labelledby="pastry-act-heading">
+    <h2 id="pastry-act-heading">Акт перемещения</h2>
+    <div class="row pastry-act-controls"><div><label class="f" for="pastry-act-day">Дата акта</label>
+      <input class="field" id="pastry-act-day" type="date" value="${esc(act.day || today)}" max="${today}" required ${act.busy ? "disabled" : ""}></div>
+      <button class="btn line" type="button" data-act="pastry-act-open" ${act.busy ? "disabled" : ""}>${act.busy ? "Собираем акт…" : "Открыть акт"}</button></div>
+    ${act.error ? `<p class="error" role="status">${esc(act.error)}</p>` : ""}
+  </section>`;
+}
+
+function renderPastryActPreview(report) {
+  const groups = new Map();
+  for (const { item_name, portion, quantity } of report.transfers) {
+    const key = JSON.stringify([item_name, portion]);
+    const row = groups.get(key) || { name: item_name, portion, quantity: 0 };
+    row.quantity += quantity;
+    groups.set(key, row);
+  }
+  const rows = [...groups.values()].map((row, i) => `<tr><td>${i + 1}</td><td>${esc(row.name)}${row.portion === 1 ? "" : ` (1/${esc(row.portion)})`}</td>
+    <td>шт.</td><td>${esc(row.quantity)}</td></tr>`).join("");
+  const line = (label, value = "") => `<div class="pastry-act-line"><span>${label}</span><span>${value}</span></div>`;
+  return `<main class="pastry-act-preview">
+    <div class="row pastry-act-toolbar"><button class="btn line" data-act="pastry-act-close">К передачам</button>
+      <button class="btn" data-act="pastry-act-print">Печать / сохранить PDF</button></div>
+    <article class="pastry-act-document">
+      <div class="pastry-act-heading"><h1>Акт о перемещении товара «DAD»</h1>
+        <time datetime="${esc(report.shift_day)}">${esc(report.shift_day.split("-").reverse().join("."))}</time></div>
+      <p class="pastry-act-address">Фокина, 14</p>
+      ${line("Откуда", "Кондитерская")}${line("Куда", "Бар (витрина)")}
+      <table class="pastry-act-table"><colgroup><col style="width:13%"><col style="width:50%"><col style="width:18%"><col style="width:19%"></colgroup>
+        <thead><tr><th scope="col">№ п/п</th><th scope="col">Наименование товара</th><th scope="col">Ед. изм.</th><th scope="col">Кол-во</th></tr></thead>
+        <tbody>${rows}</tbody></table>
+      <div class="pastry-act-signatures">${line("Отпустил")}${line("Принял")}${line("Утвердил")}</div>
+    </article>
+  </main>`;
+}
+
+async function openPastryAct() {
+  const act = S.pastryAct;
+  if (!isAdmin() || S.tab !== "intake" || act.busy) return;
+  const day = document.getElementById("pastry-act-day").value;
+  if (!day || day > vlDate.format()) {
+    act.error = "Выберите дату акта не позже сегодняшней.";
+    return render();
+  }
+  Object.assign(act, { day, busy: true, error: null });
+  render();
+  try {
+    const report = await rpc("pastry_transfer_act", { p_day: day });
+    if (S.pastryAct === act && S.tab === "intake" && isAdmin()) {
+      if (report?.shift_day !== day || !report.transfers?.length) act.error = "За эту дату передач нет.";
+      else act.report = report;
+    }
+  } catch (error) {
+    act.error = problem(error);
+  } finally {
+    act.busy = false;
+    if (S.pastryAct === act && S.tab === "intake" && isAdmin()) {
+      render();
+      document.querySelector(act.report ? '[data-act="pastry-act-close"]' : '[data-act="pastry-act-open"]')?.focus();
+    }
+  }
+}
+
+function closePastryAct() {
+  S.pastryAct.report = null;
+  render();
+  document.querySelector('[data-act="pastry-act-open"]')?.focus();
+}
+
 function selectPastryHistoryDays(days) {
   if (!isAdmin() || S.tab !== "intake") return;
   const today = Date.now();
@@ -730,7 +833,7 @@ function renderPastryIntake() {
   return heading + `<h2>${pastry ? "Новая передача" : "Начальные остатки"}</h2>` +
     (pastry ? "" : `<p class="sub">Внесите фактическое количество по каждой позиции. Если ничего нет, укажите 0.</p>`) + form +
     (state.error ? `<p class="error" role="status">${esc(state.error)}</p>` : "") +
-    history;
+    (pastry ? "" : renderPastryActControls()) + history;
 }
 
 function pastryIntakeError(error) {
@@ -1077,7 +1180,9 @@ function afterRender() {
 }
 // Esc closes the open form.
 document.addEventListener("keydown", (ev) => {
-  if (ev.key !== "Escape" || !(S.edit || S.promo || S.addon)) return;
+  if (ev.key !== "Escape") return;
+  if (S.pastryAct.report) return closePastryAct();
+  if (!(S.edit || S.promo || S.addon)) return;
   S.edit = S.promo = S.addon = null; render();
 });
 document.addEventListener("submit", async (ev) => {
@@ -1114,6 +1219,10 @@ document.addEventListener("input", (ev) => {
   if (ev.target.id === "b-text") S.broadcastText = ev.target.value;
 });
 document.addEventListener("change", async (ev) => {
+  if (ev.target.id === "pastry-act-day" && isAdmin()) {
+    S.pastryAct.day = ev.target.value;
+    return;
+  }
   if (["history-from", "history-to"].includes(ev.target.id) && isAdmin()) {
     S.pastryHistory[ev.target.id === "history-from" ? "from" : "to"] = ev.target.value;
     return loadPastryHistory();
@@ -1201,7 +1310,11 @@ document.addEventListener("click", async (ev) => {
       S.intake = { data: null, error: null, busy: false, pending: null, key: "", portion: 1, fields: {} };
       clearTimeout(S.pastryHistory.timer);
       S.pastryHistory = emptyPastryHistory();
+      S.pastryAct = { day: "", busy: false, error: null, report: null };
       return render();
+    case "pastry-act-open": return openPastryAct();
+    case "pastry-act-close": return closePastryAct();
+    case "pastry-act-print": if (isAdmin() && S.pastryAct.report) window.print(); return;
     case "history-refresh": return loadPastryHistory();
     case "history-more": return loadPastryHistory(true);
     case "intake-refresh": return loadPastryIntake();
