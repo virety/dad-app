@@ -1,8 +1,8 @@
 {
- "versionCode": 60,
- "versionName": "1.59",
- "notes": "Вернули компактное меню. Обновили оформление по печатному меню DAD и сохранили перенос названий целыми словами.",
- "apk": "https://github.com/virety/dad-app/releases/download/v1.59/DAD.apk",
+ "versionCode": 61,
+ "versionName": "1.60",
+ "notes": "Привели текст меню к одному тёмно-синему цвету и добавили недостающие описания блюд и десертов.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v1.60/DAD.apk",
  "size": 28732292,
  "date": "2026-12-04"
 }
