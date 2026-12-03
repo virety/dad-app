@@ -92,10 +92,8 @@
   .row-content { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
   .cart-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
   @media (max-width: 30em) {
-    .items .row, .cart-line { flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; }
-    .row-content { flex: 1 1 min-content; max-width: 100%; flex-direction: column; align-items: stretch; gap: 6px; }
-    .items .row .price, .items .row .price small { text-align: left; }
-    .items .row .price .pct { margin-left: 0; }
+    .cart-line { flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; }
+    .cart-line .row-content { flex: 1 1 min-content; max-width: 100%; flex-direction: column; align-items: stretch; gap: 6px; }
     .cart-actions { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
     .cart-actions .qty { margin-left: auto; }
   }
@@ -174,9 +172,26 @@
   .item-cart-summary { max-width: 560px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 700; }
   .item-cart-summary button { min-height: 40px; padding: 4px 0 8px; text-decoration: underline; text-underline-offset: 2px; }
   /* The DAD plate stays on top while the menu scrolls; the category chips stick under it. */
+  .page.wide { --menu-ink: #222327; --menu-secondary: #5C5D64; }
   .page.wide > .top { position: sticky; top: 0; z-index: 6; background: var(--bg); }
   .page.wide .chips { top: 84px; }
-  .page.wide .heading { scroll-margin-top: 165px; }
+  .page.wide .heading { flex-wrap: wrap; gap: 2px 10px; padding: 15px 0 5px; scroll-margin-top: 165px; color: var(--menu-ink); }
+  .page.wide .heading h2 { max-width: 100%; font-weight: 700; font-size: 1.25rem; line-height: 1.2; }
+  .page.wide .heading > span { margin-left: auto; color: var(--menu-secondary); font-size: .75rem; font-weight: 600; white-space: nowrap; }
+  .items .row { color: var(--menu-ink); line-height: 1.25; }
+  .items .row .thumb { color: var(--blue); }
+  .items .row .info { gap: 2px; }
+  .items .row .name, .items .row .price { font-size: .9375rem; }
+  .items .row .meta, .items .row .price small, .items .row .price s, .items .row .kbju { color: var(--menu-secondary); font-size: .75rem; }
+  @media (max-width: 699.98px) {
+    .items .row { flex-wrap: wrap; gap: 5px 8px; padding: 8px 0; }
+    .items .row .thumb { width: 56px; height: 56px; border-radius: 10px; }
+    .items .row .row-content { flex: 1 1 min-content; max-width: 100%; flex-wrap: wrap; align-items: flex-start; gap: 4px 7px; }
+    /* The name's min-content width decides whether the price can stay beside it. */
+    .items .row .info { flex: 1 1 min-content; max-width: 100%; }
+    .items .row .info > :is(.meta, .kbju, .out) { width: 0; min-width: 100%; }
+    .items .row .price { min-width: 0; max-width: 100%; margin-left: auto; text-align: right; }
+  }
   /* A tablet or a computer: dishes as cards — a big square photo with the text under it, easy to see. */
   @media (min-width: 700px) {
     .items { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 22px; padding-top: 18px; }
@@ -185,12 +200,10 @@
     .items .row .thumb { width: 100%; height: auto; aspect-ratio: 1; border-radius: 0; font-size: 39px; }
     .items .row .row-content { flex-direction: column; align-items: stretch; gap: 10px; }
     .items .row .info { padding: 0 16px; gap: 5px; }
-    .items .row .name { font-size: 21px; line-height: 1.25; }
-    .items .row .meta { font-size: 16px; -webkit-line-clamp: 3; }
-    .items .row .kbju { font-size: 15px; }
-    .items .row .price { padding: 0 16px; font-size: 24px; font-weight: 800; text-align: left; }
-    .items .row .price small, .items .row .price.promo { text-align: left; font-size: 15px; }
-    .items .row .price.promo { font-size: 24px; }
+    .items .row .name { font-size: 1.125rem; }
+    .items .row .meta { font-size: .875rem; -webkit-line-clamp: 3; }
+    .items .row .price { padding: 0 16px; font-size: 1.25rem; text-align: left; }
+    .items .row .price small { text-align: left; }
     .items .row .price .pct { margin: 0 0 4px; }
   }
   /* A computer: wider page, the item page in the middle instead of a stretched photo. */
@@ -915,7 +928,7 @@ function tabs() {
 function thumb(id, cls = "thumb", card = false) {
   const u = thumbUrl(id);
   // Menu cards on a big screen take the full photo; the small copy is for the phone list.
-  const set = card ? ` srcset="${esc(u)} 320w, ${esc(photoUrl(id))} 1200w" sizes="(min-width: 700px) 300px, 72px"` : "";
+  const set = card ? ` srcset="${esc(u)} 320w, ${esc(photoUrl(id))} 1200w" sizes="(min-width: 700px) 300px, 56px"` : "";
   return u ? `<img class="${cls}" src="${esc(u)}"${set} data-full="${esc(photoUrl(id))}" onerror="if(this.dataset.full&&this.src!==this.dataset.full){this.removeAttribute('srcset');this.src=this.dataset.full}else{this.style.visibility='hidden'}" alt="" loading="lazy" decoding="async">` : `<div class="${cls}">DAD</div>`;
 }
 function itemRow(item) {
@@ -939,7 +952,7 @@ function itemRow(item) {
   const fresh = S.custom.some(c => c.id === item.id && !allItems(S.bundled).some(i => i.id === item.id) && isNewRow(c));
   return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, "thumb", true)}
     <div class="row-content"><div class="info">${fresh ? '<span class="badge">NEW</span>' : ""}<span class="name word-label">${productText(L(item.name))}</span>
-      ${short ? `<span class="meta word-label" style="color:var(--blue)">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
+      ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
     ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${from || bySize ? t("от ", "from ") : ""}${price(p)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
 }
 function topBar(right = "") {
@@ -975,7 +988,7 @@ function renderMenu() {
       <p class="status"><a href="tel:${PHONE}" style="color:inherit">${PHONE_TEXT}</a></p>
       <div class="sections">${S.menu.sections.map(s => `<button class="${s.id === section.id ? "on" : ""}" data-section="${s.id}">${esc(L(s.title))}</button>`).join("")}</div>
       <div class="chips">${section.categories.filter(c => c.items.length).map(c => `<button class="chip" data-cat="${c.id}">${esc(L(c.title))}</button>`).join("")}</div>
-      ${section.categories.filter(c => c.items.length).map(c => `<div class="heading" id="cat-${c.id}"><h2>${esc(L(c.title))}</h2><span>${t("Ккал / Б / Ж / У", "Kcal / P / F / C")}</span></div><div class="items">${c.items.map(itemRow).join("")}</div>`).join("")}
+      ${section.categories.filter(c => c.items.length).map(c => `<div class="heading" id="cat-${c.id}"><h2 class="word-label">${productText(L(c.title))}</h2><span>${t("Ккал / Б / Ж / У", "Kcal / P / F / C")}</span></div><div class="items">${c.items.map(itemRow).join("")}</div>`).join("")}
       ${installHint()}
       <footer>${t("КБЖУ рассчитаны по техкартам; при аллергии уточните состав у бариста.", "Nutrition is calculated from recipe cards; if you have an allergy, please check with the barista.")}
         ${renderPhotoCredits()}</footer>`;

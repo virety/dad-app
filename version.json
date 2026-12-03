@@ -1,8 +1,8 @@
 {
- "versionCode": 59,
- "versionName": "1.58",
- "notes": "Исправили переносы длинных названий и расположение цен на узких экранах. Обновили вёрстку меню и строк заказа для телефонов с крупным шрифтом.",
- "apk": "https://github.com/virety/dad-app/releases/download/v1.58/DAD.apk",
+ "versionCode": 60,
+ "versionName": "1.59",
+ "notes": "Вернули компактное меню. Обновили оформление по печатному меню DAD и сохранили перенос названий целыми словами.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v1.59/DAD.apk",
  "size": 28732292,
- "date": "2026-12-03"
+ "date": "2026-12-04"
 }
