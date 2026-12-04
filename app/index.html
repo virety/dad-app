@@ -56,6 +56,19 @@
   .sub { text-align: center; font-weight: 600; font-size: 15px; margin: 0; }
   .status { text-align: center; font-weight: 700; font-size: 14px; margin: 2px 0 0; }
   .status.closed { color: var(--warn); }
+  .news-rail { display: flex; gap: 8px; overflow-x: auto; margin-top: 12px; padding: 2px 0 5px; scroll-snap-type: x proximity; }
+  .news-card { flex: 0 0 clamp(144px, 44vw, 188px); display: flex; flex-direction: column; position: relative; isolation: isolate;
+    border-radius: 12px; min-height: 94px; overflow: hidden; text-align: left; color: #fff; background: var(--blue); scroll-snap-align: start; }
+  .news-card:first-child { flex-basis: clamp(166px, 50vw, 232px); }
+  .news-card:focus-visible { outline: 2px solid white; outline-offset: -4px; }
+  .news-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; }
+  .news-photo:not(img) { display: grid; place-items: start end; padding: 10px 12px; font-weight: 800; letter-spacing: .1em; color: #fff; opacity: .42; }
+  .news-caption { margin-top: auto; display: flex; align-items: flex-end; justify-content: space-between; gap: 5px; width: 100%;
+    padding: 18px 10px 8px; background: linear-gradient(transparent, rgba(16, 26, 90, .88) 50%); font-size: .79rem; font-weight: 700; }
+  .news-card:first-child .news-caption { font-size: .95rem; }
+  .news-title { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .news-caption .whole-word { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+  .news-back { margin-top: 6px; }
   .sections { display: flex; border-top: 1.5px solid var(--rule); margin-top: 12px; }
   .sections button { flex: 1; padding: 12px 0 0; font-weight: 900; font-size: 20px; text-transform: uppercase; display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .sections button::after { content: ""; width: 48px; height: 3px; background: transparent; }
@@ -148,9 +161,11 @@
   .sheet.has-cart-summary .body { padding-bottom: calc(150px + var(--safe-b)); }
   .close { position: fixed; top: calc(var(--safe-t) + 12px); left: 12px; width: 44px; height: 44px; border-radius: 50%; background: #fff; display: grid; place-items: center; box-shadow: 0 2px 10px rgba(0,0,0,.12); z-index: 31; font-size: 25px; }
   .sheet h3 { font-weight: 900; font-size: 34px; line-height: 1.1; text-transform: uppercase; margin: 8px 0 2px; }
-  .item-description { margin: 10px 0 0; font-size: .875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sheet .item-title { font-size: 2.125rem; }
+  .item-description { margin: 10px 0 0; font-size: .875rem; }
+  .item-copy { white-space: pre-wrap; overflow-wrap: anywhere; }
   /* Move a compound to the next line intact when it fits there. Exceptionally long words remain readable. */
-  .item-description .whole-word { display: inline-block; max-width: 100%; white-space: normal; vertical-align: top; }
+  .item-copy .whole-word { display: inline-block; max-width: 100%; white-space: normal; vertical-align: top; }
   .table { border-top: 1.5px solid var(--blue); }
   .table div { display: flex; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--hair); font-size: 16px; }
   .order-status { gap: 10px; }
@@ -337,7 +352,7 @@ const savedCart = store.get("cart", []);
 
 const S = {
   lang: store.get("lang", (navigator.language || "ru").startsWith("ru") ? "ru" : "en"),
-  tab: "menu", section: "kitchen", query: "",
+  tab: "menu", section: "kitchen", query: "", newsOpen: false, freshItems: [],
   bundled: null, menu: null, custom: [], prices: {}, stop: new Set(store.get("stop", [])), photos: store.get("photos", null) || {}, photosReady: store.get("photos", null) != null, paused: false, hours: store.get("hours", null), addons: store.get("addons", []), promos: store.get("promos", []), milkExtra: store.get("milkExtra", {}), stock: {}, extras: null,
   cart: Array.isArray(savedCart) ? savedCart.filter(line => typeof line?.id === "string").map(({ item_comment, ...line }) => line) : [],
   session: store.get("session", null), myRef: store.get("myRef", null),
@@ -541,6 +556,7 @@ function merge() {
   });
   const edit = Object.fromEntries(custom.filter(c => bundledItems.has(c.id)).map(c => [c.id, c]));
   const moved = [];
+  const freshRows = [];
   for (const s of m.sections) for (const c of s.categories) {
     c.items = c.items.flatMap(item => {
       const e = edit[item.id];
@@ -555,6 +571,7 @@ function merge() {
     const s = m.sections.find(s => s.id === c.section_id);
     if (!s) continue;
     const fresh = !bundledItems.has(c.id) && isNewRow(c);
+    if (fresh) freshRows.push(c);
     let cat = s.categories.find(x => x.id === (fresh ? "new" : c.category_id));
     if (!cat && fresh) { cat = { id: "new", title: { ru: "Новинки", en: "New" }, items: [] }; s.categories.unshift(cat); }
     (cat || s.categories[s.categories.length - 1]).items.push(c.item);
@@ -573,6 +590,7 @@ function merge() {
     }
   }
   S.menu = m;
+  S.freshItems = freshRows.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).map(row => row.item);
 }
 let itemsOf = { menu: null, map: new Map() };
 const findItem = (id) => {
@@ -934,6 +952,18 @@ function thumb(id, cls = "thumb", card = false) {
   const set = card ? ` srcset="${esc(u)} 320w, ${esc(photoUrl(id))} 1200w" sizes="(min-width: 700px) 300px, 56px"` : "";
   return u ? `<img class="${cls}" src="${esc(u)}"${set} data-full="${esc(photoUrl(id))}" onerror="if(this.dataset.full&&this.src!==this.dataset.full){this.removeAttribute('srcset');this.src=this.dataset.full}else{this.style.visibility='hidden'}" alt="" loading="lazy" decoding="async">` : `<div class="${cls}">DAD</div>`;
 }
+function renderNewsRail() {
+  if (!S.freshItems.length) return "";
+  const title = t("Новинки", "What's new");
+  const cover = S.freshItems.find(item => thumbUrl(item.id)) || S.freshItems[0];
+  const image = item => `<div aria-hidden="true">${thumb(item.id, "news-photo")}</div>`;
+  return `<section class="news-rail" id="news-rail" aria-label="${esc(title)}">
+    <button class="news-card" data-act="open-news">${image(cover)}
+      <span class="news-caption"><span class="news-title">${esc(title)}</span><span aria-hidden="true">→</span></span></button>
+    ${S.freshItems.map(item => `<button class="news-card" data-item="${esc(item.id)}">${image(item)}
+      <span class="news-caption"><span class="news-title">${productText(L(item.name))}</span></span></button>`).join("")}
+  </section>`;
+}
 function itemRow(item) {
   const v = defVariant(item), ok = itemAvailable(item);
   // Sorts with their own price: always «от» the cheapest, «от 450 ₽».
@@ -952,9 +982,9 @@ function itemRow(item) {
   const meta = v.unit === "pc" ? "" : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
   // A short description: the first sentence of the full one on the item page.
   const short = item.description ? (L(item.description).match(/^.*?[.!?。](\s|$)/) || [L(item.description)])[0].trim() : "";
-  const fresh = S.custom.some(c => c.id === item.id && !allItems(S.bundled).some(i => i.id === item.id) && isNewRow(c));
+  const fresh = S.freshItems.includes(item);
   return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, "thumb", true)}
-    <div class="row-content"><div class="info">${fresh ? '<span class="badge">NEW</span>' : ""}<span class="name word-label">${productText(L(item.name))}</span>
+    <div class="row-content"><div class="info">${fresh ? `<span class="badge">${t("НОВИНКА", "NEW")}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
       ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
     ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${from || bySize ? t("от ", "from ") : ""}${price(p)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
 }
@@ -984,11 +1014,17 @@ function renderMenu() {
       [i.name.ru, i.name.en, i.name.zh].some(n => n && n.toLowerCase().includes(q)));
     body = `<p class="note" style="margin:12px 0 4px">${t("Найдено:", "Found:")} ${found.length}</p><div class="items">${found.map(itemRow).join("")}</div>` +
       (found.length ? "" : `<div class="empty"><b>${t("Ничего не найдено", "Nothing found")}</b></div>`);
+  } else if (S.newsOpen) {
+    body = `<button class="link news-back" data-act="close-news">← ${t("Меню", "Menu")}</button>
+      <h1 id="news-heading" tabindex="-1">${t("Новинки", "What's new")}</h1>
+      ${S.freshItems.length ? `<div class="items">${S.freshItems.map(itemRow).join("")}</div>`
+      : `<div class="empty"><b>${t("Пока нет новинок", "No new items yet")}</b></div>`}`;
   } else {
     const section = S.menu.sections.find(s => s.id === S.section) || S.menu.sections[0];
     body = `<h1>${t("Меню", "Menu")}</h1><p class="sub">${t("Азиатская кондитерская и кофейня", "Asian patisserie & coffee")}</p>
       <p class="status ${isOpen() ? "" : "closed"}">${hoursStatus()}</p>
       <p class="status"><a href="tel:${PHONE}" style="color:inherit">${PHONE_TEXT}</a></p>
+      ${renderNewsRail()}
       <div class="sections">${S.menu.sections.map(s => `<button class="${s.id === section.id ? "on" : ""}" data-section="${s.id}">${esc(L(s.title))}</button>`).join("")}</div>
       <div class="chips">${section.categories.filter(c => c.items.length).map(c => `<button class="chip" data-cat="${c.id}">${esc(L(c.title))}</button>`).join("")}</div>
       ${section.categories.filter(c => c.items.length).map(c => `<div class="heading" id="cat-${c.id}"><h2 class="word-label">${productText(L(c.title))}</h2><span>${t("Ккал / Б / Ж / У", "Kcal / P / F / C")}</span></div><div class="items">${c.items.map(itemRow).join("")}</div>`).join("")}
@@ -1079,10 +1115,10 @@ function renderItem() {
   return `<div class="sheet${inCart ? " has-cart-summary" : ""}" id="sheet"><button class="close" data-act="close" aria-label="${t("Назад", "Back")}">←</button>
     ${photo ? `<img class="hero" src="${esc(photo)}" alt="">` : `<div class="hero" style="display:grid;place-items:center;font-size:32px">DAD</div>`}
     <div class="body stack">
-      <div><h3 class="word-label">${productText(L(item.name))}</h3>${S.lang === "ru" ? `<div class="muted word-label">${productText(item.name.en)}</div>` : ""}
+      <div><h3 class="item-copy item-title">${productText(L(item.name).replace(/(^|\s)([авиксоу]) +(?=[\p{L}\p{N}])/giu, "$1$2\u00A0"))}</h3>${S.lang === "ru" ? `<div class="muted item-copy item-subtitle">${productText(item.name.en)}</div>` : ""}
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
         ${promo ? `<div class="warn" style="font-weight:800;margin-top:8px"><span class="pct">−${promo.percent}%</span> ${esc(promoTitle(promo))} · ${promoHours(promo)}</div>` : ""}
-        ${item.description ? `<p class="item-description">${productText(L(item.description))}</p>` : ""}
+        ${item.description ? `<p class="item-copy item-description">${productText(L(item.description))}</p>` : ""}
         ${addonsFor(item).length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(addonsFor(item)).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
       ${isCut(item) ? renderCakeChoices(item, variants, st)
@@ -1537,6 +1573,7 @@ function render() {
   if (typeof S.pay === "number" && (!deliveryDue(S.myOrder) || S.myOrder.delivery_fee !== S.pay)) S.pay = null;
   const keepScroll = window.scrollY;
   const sheetScroll = document.getElementById("sheet")?.scrollTop;
+  const newsScroll = document.getElementById("news-rail")?.scrollLeft;
   const focus = document.activeElement?.id, caret = document.activeElement?.selectionStart;
   let html = S.tab === "order" ? renderCart() : S.tab === "account" ? renderAccount() : renderMenu();
   html += tabs() + (S.item ? renderItem() : "") + (S.item && S.extras ? renderExtras() : "");
@@ -1552,6 +1589,8 @@ function render() {
     if (focus) { const el = document.getElementById(focus); if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch {} } }
     const sheet = document.getElementById("sheet");
     if (sheet && sheetScroll != null) sheet.scrollTop = sheetScroll;
+    const newsRail = document.getElementById("news-rail");
+    if (newsRail && newsScroll != null) newsRail.scrollLeft = newsScroll;
   }
   document.documentElement.lang = S.lang;
   document.body.style.overflow = S.item || S.pay ? "hidden" : "";
@@ -1735,7 +1774,7 @@ document.addEventListener("click", async (e) => {
   if (d.deliveryStreet) { chooseDeliveryStreet(d.deliveryStreet); return; }
   if (d.tab) {
     closeStreetPicker();
-    if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
+    if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.newsOpen = false; S.item = null; window.scrollTo(0, 0); }
     if (d.tab === "order") { S.viewing = false; S.pay = null; }
     S.tab = d.tab; S.item = null; S.extras = null; render(); window.scrollTo(0, 0);
     if (d.tab === "account") {
@@ -1787,6 +1826,10 @@ document.addEventListener("click", async (e) => {
   switch (d.act) {
     case "dessert-push": return toggleDessertPush();
     case "lang": S.lang = S.lang === "ru" ? "en" : "ru"; store.set("lang", S.lang); render(); break;
+    case "open-news":
+      S.newsOpen = true; render(); window.scrollTo(0, 0); document.getElementById("news-heading")?.focus({ preventScroll: true }); break;
+    case "close-news":
+      S.newsOpen = false; render(); document.querySelector('[data-act="open-news"]')?.focus({ preventScroll: true }); break;
     case "clear": S.query = ""; render(); break;
     case "hint": store.set("hintClosed", true); render(); break;
     case "close": S.item = null; S.extras = null; render(); break;
