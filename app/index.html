@@ -6,7 +6,7 @@
 <title>Меню DAD — заказ онлайн · кофейня во Владивостоке</title>
 <link rel="canonical" href="https://virety.github.io/dad-app/app/">
 <meta name="description" content="Меню DAD, заказ заранее и оплата по QR. Владивосток, ул. Адмирала Фокина, 14.">
-<meta name="theme-color" content="#FFFEF5">
+<meta name="theme-color" content="#F2E3A9">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="DAD">
@@ -21,7 +21,7 @@
 <style>
   :root {
     --blue: #28369A; --tint: #EEF0FA; --muted: #7F86BC; --rule: #C9CDEA; --hair: rgba(40,54,154,.15);
-    --warn: #C8551E; --bg: #FFFEF5;
+    --warn: #C8551E; --bg: #F2E3A9;
     --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -56,8 +56,8 @@
   .sub { text-align: center; font-weight: 600; font-size: 15px; margin: 0; }
   .status { text-align: center; font-weight: 700; font-size: 14px; margin: 2px 0 0; }
   .status.closed { color: var(--warn); }
-  .news-rail { display: flex; gap: 8px; overflow-x: auto; margin-top: 12px; padding: 2px 0 5px; scroll-snap-type: x proximity; }
-  .news-card { flex: 0 0 min(308px, calc(100% - 18px)); display: grid; grid-template-columns: min(110px, 40%) minmax(0, 1fr);
+  .news-rail { display: flex; align-items: flex-start; gap: 8px; overflow-x: auto; margin-top: 12px; padding: 2px 0 5px; scroll-snap-type: x proximity; }
+  .news-card { flex: 0 0 min(308px, calc(100% - 18px)); display: grid; grid-template-columns: minmax(0, min(110px, 40%)) minmax(min-content, 1fr);
     border: 1px solid var(--hair); border-radius: 18px; min-height: 154px; overflow: hidden;
     text-align: left; background: var(--bg); scroll-snap-align: start; }
   .news-card:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
@@ -67,12 +67,15 @@
   .news-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .news-photo:not(img) { display: grid; place-items: center; }
   .news-photo[data-promo-photo] { object-fit: contain; background: var(--bg); }
-  .news-card.without-promo-photo { grid-template-columns: minmax(0, 1fr); min-height: 0; align-self: start; }
+  .news-card.wide-promo, .news-card.without-promo-photo { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .news-card.wide-promo .news-image { display: block; margin: 0; aspect-ratio: auto; border-radius: 16px 16px 0 0; }
+  .news-card.wide-promo .news-photo { position: static; display: block; height: auto; }
   .news-card.without-promo-photo .news-image { display: none; }
   .news-caption { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px;
     padding: 8px 10px; line-height: 1.3; overflow-wrap: anywhere; }
   .news-kind { font-size: .625rem; font-weight: 800; letter-spacing: .04em; }
   .news-title, .news-price { font-size: .875rem; font-weight: 750; }
+  .price-amount { white-space: nowrap; }
   .news-summary { font-size: .75rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .news-caption .whole-word { display: inline-block; max-width: 100%; white-space: normal; vertical-align: top; }
   .sections { display: flex; border-top: 1.5px solid var(--rule); margin-top: 12px; }
@@ -958,6 +961,7 @@ const $app = document.getElementById("app");
 function syncPromoPhoto(image) {
   const hasPhoto = image.complete && image.naturalWidth > 0;
   image.closest(".news-card, .promo-sheet")?.classList.toggle("without-promo-photo", !hasPhoto);
+  image.closest(".news-card")?.classList.toggle("wide-promo", hasPhoto && image.naturalWidth / image.naturalHeight >= 1.35);
 }
 function onPromoPhoto(event) {
   const image = event.target;
@@ -999,6 +1003,10 @@ function menuPrice(item, v, ok) {
   return { p, promo, fullP, from: from || bySize };
 }
 
+function priceLabel(amount, from) {
+  return `<span class="price-amount">${esc((from ? t("от ", "from ") : "") + price(amount))}</span>`;
+}
+
 function shortItemDescription(item) {
   const description = L(item.description) || "";
   return (description.match(/^.*?[.!?。](\s|$)/)?.[0] ?? description).trim();
@@ -1012,7 +1020,7 @@ function newsCard({ target, image, kind, title, summary, cost, showImage = true 
     <div class="news-image" aria-hidden="true">${image}</div>
     <span class="news-caption"><span class="news-kind">${kind}</span><span class="news-title">${productText(title)}</span>
       ${summary ? `<span class="news-summary">${productText(summary)}</span>` : ""}
-      ${cost ? `<span class="news-price">${esc(cost)}</span>` : ""}</span></button>`;
+      ${cost ? `<span class="news-price">${cost}</span>` : ""}</span></button>`;
 }
 
 function renderNewsRail() {
@@ -1026,7 +1034,7 @@ function renderNewsRail() {
   });
   const arrivals = S.freshItems.map(item => {
     const { p, from } = menuPrice(item, defVariant(item), itemAvailable(item));
-    const cost = p == null ? t("Цена на кассе", "Price at the counter") : (from ? t("от ", "from ") : "") + price(p);
+    const cost = p == null ? t("Цена на кассе", "Price at the counter") : priceLabel(p, from);
     return newsCard({ target: `data-item="${esc(item.id)}"`, image: thumb(item.id, "news-photo"),
       kind: newLabel(), title: L(item.name), summary: shortItemDescription(item), cost });
   });
@@ -1065,7 +1073,7 @@ function itemRow(item) {
   return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, "thumb", true)}
     <div class="row-content"><div class="info">${fresh ? `<span class="badge">${newLabel()}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
       ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
-    ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${from ? t("от ", "from ") : ""}${price(p)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
+    ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${priceLabel(p, from)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
 }
 function topBar(right = "") {
   return `<div class="top"><button class="lang left" data-act="lang">${S.lang.toUpperCase()}</button><div class="brand"><div class="logo">DAD</div><small>dreams and dreamers</small></div><div class="right">${right}</div></div>`;

@@ -1,8 +1,8 @@
 {
- "versionCode": 65,
- "versionName": "2.0.3",
- "notes": "Исправили отображение фото акций, скруглили изображения и сделали ленту выше. Фон стал едва жёлтым.",
- "apk": "https://github.com/virety/dad-app/releases/download/v2.0.3/DAD.apk",
+ "versionCode": 66,
+ "versionName": "2.0.4",
+ "notes": "Сделали фон теплее, собрали цены «от» в одну строку и разместили широкие постеры акций над текстом.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v2.0.4/DAD.apk",
  "size": 28732336,
  "date": "2026-12-04"
 }
