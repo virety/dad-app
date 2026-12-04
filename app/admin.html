@@ -1161,6 +1161,23 @@ function promoPostPhoto(path) {
   return path ? `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/${path.split("/").map(enc).join("/")}` : "";
 }
 
+const POST_LOCALES = [["en", "English"], ["zh", "简体中文"]];
+const POST_TEXT_FIELDS = [["title", "Название", 80], ["summary", "Краткое описание", 160], ["description", "Полное описание", 6000]];
+
+function renderPostTranslations(translations, locked) {
+  return `<details style="margin-top:14px"><summary class="link" style="cursor:pointer">Переводы акции</summary>
+    <p class="note">Заполните перевод для английского и китайского меню. Если поле пустое, гость увидит русский текст.</p>
+    ${POST_LOCALES.map(([language, name]) => `<div lang="${language}"><h2 style="margin:12px 0 0">${name}</h2>
+      ${POST_TEXT_FIELDS.map(([field, label, limit]) => {
+        const id = `pp-${language}-${field}`;
+        const value = esc(translations[language][field]);
+        const attrs = `class="field" id="${id}" maxlength="${limit}" data-post-language="${language}" data-post-field="${field}"${locked}`;
+        const input = field === "title" ? `<input ${attrs} value="${value}">`
+          : `<textarea ${attrs} rows="${field === "summary" ? 2 : 4}">${value}</textarea>`;
+        return `<label class="f" for="${id}" lang="ru">${label} · ${name}</label>${input}`;
+      }).join("")}</div>`).join("")}</details>`;
+}
+
 function renderPromoPostEditor() {
   const post = S.promoPost, typed = post.typed;
   const src = post.preview || promoPostPhoto(post.image_path);
@@ -1171,6 +1188,7 @@ function renderPromoPostEditor() {
     <label class="f" for="pp-title">Название</label><input class="field" id="pp-title" maxlength="80" value="${esc(typed.title)}"${locked}>
     <label class="f" for="pp-summary">Краткое описание в ленте</label><textarea class="field" id="pp-summary" maxlength="160" rows="2"${locked}>${esc(typed.summary)}</textarea>
     <label class="f" for="pp-description">Полное описание акции</label><textarea class="field" id="pp-description" maxlength="6000" rows="6"${locked}>${esc(typed.description)}</textarea>
+    ${renderPostTranslations(post.localized, locked)}
     <label class="f" for="pp-photo">Фото акции</label>
     ${src ? `<div><img id="pp-preview" src="${esc(src)}" alt="Фото акции" style="display:block;width:100%;max-height:230px;object-fit:contain;border-radius:16px;margin-bottom:8px"></div>
       <p id="pp-preview-error" class="note" hidden>Фото не открылось. Можно выбрать его заново.</p>` : ""}
@@ -1192,8 +1210,10 @@ function closePromoPost() {
 function openPromoPost(row = {}) {
   closePromoPost();
   S.promo = null;
+  const localized = Object.fromEntries(POST_LOCALES.map(([language]) => [language,
+    Object.fromEntries(POST_TEXT_FIELDS.map(([key]) => [key, row.translations?.[language]?.[key] || ""]))]));
   S.promoPost = { ...row, id: row.id || crypto.randomUUID(), file: null, preview: "", uploadedPath: null, busy: false, error: "",
-    typed: { title: row.title || "", summary: row.summary || "", description: row.description || "" } };
+    typed: { title: row.title || "", summary: row.summary || "", description: row.description || "" }, localized };
   render();
 }
 
@@ -1242,7 +1262,10 @@ async function savePromoPost(action) {
         post.uploadedPath ||= await promoPostImage(post.file, post.preview);
         await loadPromoPostPhoto(`${promoPostPhoto(post.uploadedPath)}?verify=${Date.now()}`);
       }
-      body = { ...fields, image_path: post.uploadedPath || post.image_path || null, published_at: post.published_at || (action === "publish" ? "now" : null) };
+      const translations = Object.fromEntries(POST_LOCALES.map(([language]) => [language,
+        Object.fromEntries(Object.entries(post.localized[language]).map(([key, value]) => [key, value.trim()]).filter(([, value]) => value))])
+        .filter(([, text]) => Object.keys(text).length));
+      body = { ...fields, translations, image_path: post.uploadedPath || post.image_path || null, published_at: post.published_at || (action === "publish" ? "now" : null) };
     }
     const table = "/rest/v1/promo_posts";
     const rows = post.updated_at
@@ -1475,6 +1498,8 @@ document.addEventListener("input", (ev) => {
   if (S.promoPost && ["pp-title", "pp-summary", "pp-description"].includes(ev.target.id)) {
     S.promoPost.typed[ev.target.id.slice(3)] = ev.target.value;
   }
+  const { postLanguage, postField } = ev.target.dataset;
+  if (postLanguage && postField && S.promoPost) S.promoPost.localized[postLanguage][postField] = ev.target.value;
   if (ev.target.id === "history-query" && isAdmin()) {
     const history = S.pastryHistory;
     history.query = ev.target.value;

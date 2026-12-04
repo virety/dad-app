@@ -6,7 +6,7 @@
 <title>Меню DAD — заказ онлайн · кофейня во Владивостоке</title>
 <link rel="canonical" href="https://virety.github.io/dad-app/app/">
 <meta name="description" content="Меню DAD, заказ заранее и оплата по QR. Владивосток, ул. Адмирала Фокина, 14.">
-<meta name="theme-color" content="#FCF9EB">
+<meta name="theme-color" content="#FDFAEF">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="DAD">
@@ -21,7 +21,7 @@
 <style>
   :root {
     --blue: #28369A; --tint: #EEF0FA; --muted: #7F86BC; --rule: #C9CDEA; --hair: rgba(40,54,154,.15);
-    --warn: #C8551E; --bg: #FCF9EB;
+    --warn: #C8551E; --bg: #FDFAEF;
     --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -100,6 +100,10 @@
   @media (min-width: 1000px) { .chips { gap: 14px; padding: 16px 16px; } .chips .chip { font-size: 19px; padding: 13px 28px; } }
   .chip:disabled { opacity: .4; }
   .wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+  .drink-choice { display: grid; gap: 6px; }
+  .drink-choice select { min-width: 0; max-width: 100%; min-height: 44px; padding: 6px 12px;
+    border: 1.5px solid var(--rule); border-radius: 12px; background: var(--bg); color: var(--blue); font: inherit; }
+  .drink-notes { font-size: .8125rem; font-weight: 600; overflow-wrap: anywhere; }
   .heading { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 1.5px solid var(--blue); padding: 26px 0 6px; scroll-margin-top: 56px; }
   .heading h2 { margin: 0; font-weight: 900; font-size: 28px; text-transform: uppercase; }
   .heading span { font-size: 13px; font-weight: 700; }
@@ -371,9 +375,11 @@ function deliveryAddressText({ street, house, apartment, details }) {
 }
 const deliveryAddressTooLong = (address) => Array.from(address).length > DELIVERY_ADDRESS_MAX;
 const savedCart = store.get("cart", []);
+const LANGUAGES = ["ru", "en", "zh"];
+const savedLanguage = store.get("lang", (navigator.language || "ru").toLowerCase().split("-")[0]);
 
 const S = {
-  lang: store.get("lang", (navigator.language || "ru").startsWith("ru") ? "ru" : "en"),
+  lang: LANGUAGES.includes(savedLanguage) ? savedLanguage : "en",
   tab: "menu", section: "kitchen", query: "", freshItems: [], promoPosts: [], promoPostId: null,
   bundled: null, menu: null, custom: [], prices: {}, stop: new Set(store.get("stop", [])), photos: store.get("photos", null) || {}, photosReady: store.get("photos", null) != null, paused: false, hours: store.get("hours", null), addons: store.get("addons", []), promos: store.get("promos", []), milkExtra: store.get("milkExtra", {}), stock: {}, extras: null,
   cart: Array.isArray(savedCart) ? savedCart.filter(line => typeof line?.id === "string").map(({ item_comment, ...line }) => line) : [],
@@ -387,8 +393,9 @@ const S = {
   dessertPush: { registration: null, key: null, subscription: null, busy: false, issue: null, pendingItem: null },
   bot: null,  // Telegram bot that confirms phones (settings telegram_bot), once phone_check is on
 };
-const t = (ru, en) => S.lang === "ru" ? ru : en;
-const L = (x) => x ? (S.lang === "ru" ? x.ru : (x.en || x.ru)) : "";
+const t = (ru, en, zh = en) => S.lang === "ru" ? ru : S.lang === "zh" ? zh : en;
+const translated = (x, lang) => x?.[lang] || (lang !== "ru" && x?.en) || x?.ru || "";
+const L = (x) => translated(x, S.lang);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // Keep compounds such as «Малина-фисташка» on the same line, without changing the actual title.
 // Keep compound words together without suppressing natural line breaks in scripts such as Chinese.
@@ -479,29 +486,38 @@ const shortTime = (s) => s.replace(/^0(\d)/, "$1");
 // Hours of the day of a local date (Monday first in the stored week); null on a day off.
 const dayHours = (l) => (Array.isArray(S.hours) && S.hours.length === 7 ? S.hours : DEFAULT_HOURS)[(l.getUTCDay() + 6) % 7] || null;
 const minuteOf = (l) => l.getUTCHours() * 60 + l.getUTCMinutes();
-const isOpen = () => { const l = local(), h = dayHours(l); return !!h && minuteOf(l) >= mins(h.open) && minuteOf(l) < mins(h.close); };
+const isOpen = (l = local()) => { const h = dayHours(l); return !!h && minuteOf(l) >= mins(h.open) && minuteOf(l) < mins(h.close); };
 const hhmm = (l) => String(l.getUTCHours()).padStart(2, "0") + ":" + String(l.getUTCMinutes()).padStart(2, "0");
+const weekday = (l) => t(
+  ["вс", "пн", "вт", "ср", "чт", "пт", "сб"],
+  ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+  ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
+)[l.getUTCDay()];
 function dayName(l) {
   const today = local(); today.setUTCHours(0, 0, 0, 0);
   const d = new Date(l); d.setUTCHours(0, 0, 0, 0);
   const diff = Math.round((d - today) / 864e5);
-  return diff === 0 ? t("Сегодня", "Today") : diff === 1 ? t("Завтра", "Tomorrow")
-    : (S.lang === "ru" ? ["вс", "пн", "вт", "ср", "чт", "пт", "сб"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])[d.getUTCDay()] + ` ${d.getUTCDate()}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+  return diff === 0 ? t("Сегодня", "Today", "今天") : diff === 1 ? t("Завтра", "Tomorrow", "明天")
+    : weekday(d) + ` ${d.getUTCDate()}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 const pickupText = (iso) => { const l = local(new Date(iso)); return dayName(l).toLowerCase() + ", " + hhmm(l); };
-function hoursStatus() {
-  const now = local();
-  if (isOpen()) return t("Открыто до", "Open until") + " " + shortTime(dayHours(now).close);
+function hoursStatus(now = local()) {
+  if (isOpen(now)) {
+    const close = shortTime(dayHours(now).close);
+    return t(`Открыто до ${close}`, `Open until ${close}`, `营业至 ${close}`);
+  }
   // The next opening: later today, tomorrow or on a weekday.
   for (let off = 0; off <= 7; off++) {
     const day = new Date(now); day.setUTCDate(day.getUTCDate() + off);
     const h = dayHours(day);
     if (!h || (off === 0 && minuteOf(now) >= mins(h.open))) continue;
     const at = shortTime(h.open);
-    return t("Закрыто · откроемся", "Closed · opens") + " " + (off === 0 ? t("в ", "at ") + at : off === 1 ? t("завтра в ", "tomorrow at ") + at
-      : (S.lang === "ru" ? ["вс", "пн", "вт", "ср", "чт", "пт", "сб"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])[day.getUTCDay()] + t(" в ", " at ") + at);
+    const when = off === 0 ? t(`в ${at}`, `at ${at}`, at)
+      : off === 1 ? t(`завтра в ${at}`, `tomorrow at ${at}`, `明天 ${at}`)
+      : t(`${weekday(day)} в ${at}`, `${weekday(day)} at ${at}`, `${weekday(day)} ${at}`);
+    return t(`Закрыто · откроемся ${when}`, `Closed · opens ${when}`, `已打烊 · ${when} 开始营业`);
   }
-  return t("Закрыто", "Closed");
+  return t("Закрыто", "Closed", "已打烊");
 }
 /** Pre-order times by day from 30 minutes after opening to 15 minutes before closing. */
 function slots(days = PREORDER_DAYS, leadMinutes = PREORDER_LEAD_MINUTES) {
@@ -661,7 +677,7 @@ async function loadServer() {
     api("/rest/v1/addons?select=*&order=kind.asc,name.asc").catch(() => null),
     api("/rest/v1/promos?select=*&order=created_at.asc").catch(() => null),
     api("/rest/v1/stock?select=item_id,cut,left_units").catch(() => null),
-    api("/rest/v1/promo_posts?select=id,title,summary,description,image_path,published_at&published_at=not.is.null&order=published_at.desc").catch(() => null),
+    api("/rest/v1/promo_posts?select=*&published_at=not.is.null&order=published_at.desc").catch(() => null),
   ]);
   if (promos) { S.promos = promos; store.set("promos", promos); }
   if (Array.isArray(promoPosts)) {
@@ -691,7 +707,7 @@ async function loadServer() {
 // ── Cart ────────────────────────────────────────────────────────────────────
 const omissionIds = (line) => Array.isArray(line.omissions) ? [...new Set(line.omissions.filter(id => typeof id === "string"))].sort() : [];
 const lineKey = (l) => JSON.stringify([l.id, l.amount, l.milk || null, l.flavor || null, l.addons || [], l.noSauce === true,
-  omissionIds(l), l.unit || null]);
+  omissionIds(l), l.unit || null, l.temperature || null, l.diluteIce ?? null, l.replacementSyrup?.id || null]);
 const eligibleIngredients = (v) => Array.isArray(v?.removableIngredients) ? v.removableIngredients : [];
 const selectedIngredients = (v, selection) => {
   const ids = omissionIds(selection);
@@ -719,8 +735,39 @@ const addonsFor = (item) => S.addons.filter(a => !a.hidden && !a.targets.include
     && (a.targets.includes("item:" + item.id) || a.targets.includes("cat:" + itemCategory(item.id))))
   .sort((a, b) => addonGroup(a.kind) - addonGroup(b.kind) || a.name.localeCompare(b.name));
 const addonsOf = (l) => (l.addons || []).map(id => S.addons.find(a => a.id === id && !a.hidden)).filter(Boolean);
-const addonName = (a) => S.lang !== "ru" && a.name_en ? a.name_en : a.name;
+const syrupName = (a, lang) => translated({ ru: a.name, en: a.name_en, zh: a.name_zh }, lang);
+const addonName = (a) => syrupName(a, S.lang);
 const addonPrice = (a) => a.price === 0 ? t("бесплатно", "free") : "+" + price(a.price);
+const DEFAULT_DRINK_TEMPERATURE = new Map([
+  ["americano", "hot"], ["cappuccino", "hot"], ["latte", "hot"],
+  ["bumble-orange", "cold"], ["bumble-cherry", "cold"],
+]);
+const DRINK_TEMPERATURE_NAMES = {
+  hot: { ru: "Горячий", en: "Hot", zh: "热饮" },
+  cold: { ru: "Холодный", en: "Cold", zh: "冷饮" },
+};
+const BUMBLE_SYRUPS = new Map([
+  ["bumble-orange", { ru: "Карамельный", en: "Caramel", zh: "焦糖" }],
+  ["bumble-cherry", { ru: "Вишнёвый", en: "Cherry", zh: "樱桃" }],
+]);
+const drinkTemperature = (id, selection) => DEFAULT_DRINK_TEMPERATURE.has(id)
+  ? (["hot", "cold"].includes(selection.temperature) ? selection.temperature : DEFAULT_DRINK_TEMPERATURE.get(id)) : null;
+const needsIceAnswer = (id, temperature) => id === "tea-bag" || (id === "americano" && temperature === "hot");
+const replacementSyrups = () => S.addons.filter(a => !a.hidden && addonGroup(a.kind) === 0)
+  .sort((a, b) => a.name.localeCompare(b.name));
+
+function drinkSummary(line, language = S.lang) {
+  const temperature = translated(DRINK_TEMPERATURE_NAMES[line.temperature], language);
+  let ice = "";
+  if (line.diluteIce === true) ice = translated({ ru: "Разбавить льдом", en: "Dilute with ice", zh: "加冰稀释" }, language);
+  if (line.diluteIce === false) ice = translated({ ru: "Без льда", en: "No ice", zh: "不加冰" }, language);
+  let syrup = "";
+  if (line.replacementSyrup?.name) {
+    const name = syrupName(line.replacementSyrup, language);
+    syrup = translated({ ru: `Сироп: ${name} (замена)`, en: `Syrup: ${name} (replacement)`, zh: `糖浆：${name}（替换）` }, language);
+  }
+  return [temperature, ice, syrup].filter(Boolean).join(" · ");
+}
 /** Search in a long list: what contains the words typed (name or kind: «сироп» lists all syrups), otherwise what is
  *  close — a typo or another ending («карамел», «кормель» → «Солёная карамель»). */
 function searchAddons(list, query) {
@@ -771,8 +818,15 @@ function draftVariant(item, draft) {
   return offeredVariants(item).find(v => v.amount === draft.size && (v.milk || null) === draft.milk) || defVariant(item);
 }
 function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
+  const temperature = drinkTemperature(item.id, selection);
+  const askIce = needsIceAnswer(item.id, temperature);
+  if (askIce && typeof selection.diluteIce !== "boolean") return;
+  const syrup = BUMBLE_SYRUPS.has(item.id) && replacementSyrups().find(a => a.id === selection.syrupId);
   const line = { id: item.id, amount: v.amount, milk: v.milk || null, flavor: flavor || null, quantity, addons: [...new Set(addons)].sort(),
     ...(v.unit === "diameter" ? { unit: v.unit, name: item.name } : {}),
+    ...(temperature ? { temperature } : {}),
+    ...(askIce ? { diluteIce: selection.diluteIce } : {}),
+    ...(syrup ? { replacementSyrup: { id: syrup.id, name: syrup.name, name_en: syrup.name_en, name_zh: syrup.name_zh } } : {}),
     noSauce: selection.noSauce === true && !!v.removableSauce,
     omissions: selectedIngredients(v, selection).map(ingredient => ingredient.id) };
   const key = lineKey(line);
@@ -819,11 +873,13 @@ function orderLines() {
     const r = resolve(l); if (!r) return null;
     const f = r.item.flavors?.find(f => f.id === l.flavor);
     const omissions = selectedIngredients(r.v, l).map(ingredient => ingredient.id);
+    const preparation = drinkSummary(l, "ru");
     return { item_id: r.item.id, title: r.item.name.ru, amount: r.v.amount, unit: r.v.unit,
       milk: r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][0] : null, flavor_id: f?.id || null, flavor: f?.name.ru || null,
       quantity: l.quantity, price: unitPrice(l, r),
       ...(l.noSauce === true && r.v.removableSauce ? { no_sauce: true } : {}),
       ...(omissions.length ? { omissions } : {}),
+      ...(preparation ? { item_comment: preparation } : {}),
       addons: addonsOf(l).map(a => ({ id: a.id, name: a.name, price: a.price })) };
   }).filter(Boolean);
 }
@@ -1019,8 +1075,12 @@ function shortItemDescription(item) {
   return (description.match(/^.*?[.!?。](\s|$)/)?.[0] ?? description).trim();
 }
 
-const newLabel = () => t("НОВИНКА", "NEW");
-const dealLabel = () => t("АКЦИЯ", "OFFER");
+const newLabel = () => t("НОВИНКА", "NEW", "新品");
+const dealLabel = () => t("АКЦИЯ", "OFFER", "优惠");
+const promoCopy = (post, field) => {
+  const value = S.lang !== "ru" && post.translations?.[S.lang]?.[field];
+  return typeof value === "string" && value.trim() ? value : post[field];
+};
 const dealTag = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5h5.25l5.75 5.75-5.25 5.25L2.5 7.75z"/><circle cx="5.5" cy="5.5" r=".8"/></svg>';
 
 function newsCard({ target, image, title, summary, cost, offer = false }) {
@@ -1037,7 +1097,7 @@ function renderNewsRail() {
     const image = promoPhotoUrl(post.image_path);
     return newsCard({ target: `data-promo-post="${esc(post.id)}"`,
       image: image ? `<img class="news-photo" src="${esc(image)}" data-promo-photo alt="" decoding="async">` : "",
-      offer: true, title: post.title, summary: post.summary });
+      offer: true, title: promoCopy(post, "title"), summary: promoCopy(post, "summary") });
   });
   const arrivals = S.freshItems.map(item => {
     const { p, from } = menuPrice(item, defVariant(item), itemAvailable(item));
@@ -1045,7 +1105,7 @@ function renderNewsRail() {
     return newsCard({ target: `data-item="${esc(item.id)}"`, image: thumb(item.id, "news-photo"),
       title: L(item.name), summary: shortItemDescription(item), cost });
   });
-  return `<section class="news-rail" id="news-rail" aria-label="${t("Акции и новинки", "Offers and new items")}">${deals.join("")}${arrivals.join("")}</section>`;
+  return `<section class="news-rail" id="news-rail" aria-label="${t("Акции и новинки", "Offers and new items", "优惠和新品")}">${deals.join("")}${arrivals.join("")}</section>`;
 }
 
 function renderPromoPost(id) {
@@ -1056,8 +1116,8 @@ function renderPromoPost(id) {
     <button class="close" data-act="close-promo-post" aria-label="${t("Назад", "Back")}">←</button>
     ${image ? `<img class="hero" src="${esc(image)}" data-promo-photo alt="" decoding="async">` : ""}
     <article class="body stack">
-      <div><div class="news-kind">${dealTag}${dealLabel()}</div><h3 id="promo-post-title" class="item-copy item-title" tabindex="-1">${productText(post.title)}</h3></div>
-      <p class="item-copy promo-description">${productText(post.description)}</p>
+      <div><div class="news-kind">${dealTag}${dealLabel()}</div><h3 id="promo-post-title" class="item-copy item-title" tabindex="-1">${productText(promoCopy(post, "title"))}</h3></div>
+      <p class="item-copy promo-description">${productText(promoCopy(post, "description"))}</p>
     </article></section>`;
 }
 
@@ -1111,7 +1171,7 @@ function renderMenu() {
   } else {
     const section = S.menu.sections.find(s => s.id === S.section) || S.menu.sections[0];
     body = `<h1>${t("Меню", "Menu")}</h1><p class="sub">${t("Азиатская кондитерская и кофейня", "Asian patisserie & coffee")}</p>
-      <p class="status ${isOpen() ? "" : "closed"}">${hoursStatus()}</p>
+      <p id="menu-hours" class="status ${isOpen() ? "" : "closed"}">${hoursStatus()}</p>
       <p class="status"><a href="tel:${PHONE}" style="color:inherit">${PHONE_TEXT}</a></p>
       ${renderNewsRail()}
       <div class="sections">${S.menu.sections.map(s => `<button class="${s.id === section.id ? "on" : ""}" data-section="${s.id}">${esc(L(s.title))}</button>`).join("")}</div>
@@ -1177,6 +1237,26 @@ function renderCakeChoices(item, variants, st) {
   </div>` : ""}`;
 }
 
+function renderDrinkChoices(id, selection, temperature, askIce) {
+  const chip = (data, value, label, active) => `<button class="chip ${active ? "on" : ""}"
+    data-${data}="${value}" aria-pressed="${active}">${label}</button>`;
+  const included = BUMBLE_SYRUPS.get(id);
+  const syrups = included ? replacementSyrups() : [];
+  const syrupText = included && t(`Сироп включён в стоимость · ${L(included)}`, `Syrup included in the price · ${L(included)}`, `价格已含糖浆 · ${L(included)}`);
+  return `${temperature ? `<div class="drink-choice" role="group" aria-labelledby="drink-temp-label">
+    <div class="label" id="drink-temp-label">${t("Температура", "Temperature", "温度")}</div><div class="wrap">
+    ${["hot", "cold"].map(value => chip("drink-temp", value, L(DRINK_TEMPERATURE_NAMES[value]), temperature === value)).join("")}</div></div>` : ""}
+    ${askIce ? `<div class="drink-choice" role="group" aria-labelledby="drink-ice-label">
+      <div class="label" id="drink-ice-label">${t("Разбавить льдом?", "Dilute with ice?", "要加冰稀释吗？")}</div><div class="wrap">
+      ${chip("drink-ice", "yes", t("Да", "Yes", "是"), selection.diluteIce === true)}
+      ${chip("drink-ice", "no", t("Нет", "No", "否"), selection.diluteIce === false)}</div></div>` : ""}
+    ${included ? `<div class="drink-choice">${syrups.length ? `<label class="label" for="drink-syrup">${syrupText}</label>
+      <select id="drink-syrup"><option value="">${t("Оставить исходный сироп", "Keep the included syrup", "保留原配糖浆")}</option>
+      <optgroup label="${t("Бесплатная замена", "Free replacement", "免费替换")}">${syrups.map(syrup =>
+        `<option value="${esc(syrup.id)}" ${selection.syrupId === syrup.id ? "selected" : ""}>${esc(addonName(syrup))}</option>`).join("")}</optgroup></select>`
+      : `<div class="label">${syrupText}</div>`}</div>` : ""}`;
+}
+
 function renderItem() {
   const item = S.item && findItem(S.item.id);
   if (!item) return "";
@@ -1195,7 +1275,10 @@ function renderItem() {
   const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null;
   const isAvailable = available(item.id, st.flavor, v);
   const p = sortPrice(item, v, st.flavor) == null ? null : sortPrice(item, v, st.flavor) + chosenExtra;
-  const ok = isAvailable && enough && (!item.flavors?.length || st.flavor);
+  const temperature = drinkTemperature(item.id, st);
+  const askIce = needsIceAnswer(item.id, temperature);
+  const waitingOnIce = askIce && typeof st.diluteIce !== "boolean";
+  const ok = isAvailable && enough && (!item.flavors?.length || st.flavor) && !waitingOnIce;
   const allSortPrices = (item.flavors || []).map(f => sortPrice(item, v, f.id)), showSortPrices = new Set(allSortPrices.filter(x => x != null)).size > 1;
   const groups = [...new Set((item.flavors || []).map(f => JSON.stringify(f.group || null)))].map(g => JSON.parse(g));
   const al = (list) => list.map(a => ALLERGENS[a][S.lang === "ru" ? 0 : 1].toLowerCase()).join(", ");
@@ -1212,6 +1295,7 @@ function renderItem() {
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
       ${isCut(item) ? renderCakeChoices(item, variants, st)
         : sizes.length > 1 ? `<div class="label">${t("Объём", "Size")}</div><div class="wrap">${sizes.map(s => `<button class="chip ${s === st.size ? "on" : ""}" data-size="${s}">${s} ${unit(item.variants[0].unit)}</button>`).join("")}</div>` : ""}
+      ${renderDrinkChoices(item.id, st, temperature, askIce)}
       ${addonsFor(item).length ? `<div class="label">${t("Добавки", "Add-ons")}</div>
         ${(st.addons || []).length ? `<div class="wrap">${addonsFor(item).filter(a => st.addons.includes(a.id)).map(a =>
           `<button class="chip on" data-unextra="${esc(a.id)}">${esc(addonName(a))}${a.price ? " +" + price(a.price) : ""} ✕</button>`).join("")}</div>` : ""}
@@ -1239,6 +1323,7 @@ function renderItem() {
       <div class="in"><div class="qty"><button data-act="minus">−</button><span>${st.qty}</span><button data-act="plus">+</button></div>
       <button class="btn" id="item-add" data-act="add" ${ok ? "" : "disabled"}>${item.flavors && !st.flavor ? (item.choice ? t("Выберите ", "Choose a ") + L(item.choice).toLowerCase() : groups.some(Boolean) ? t("Выберите сорт", "Choose a tea") : t("Выберите вкус", "Choose a flavor"))
         : !isAvailable ? t("Нет в наличии", "Out of stock") : !enough ? t("Уменьшите количество", "Reduce quantity")
+          : waitingOnIce ? t("Выберите, нужен ли лёд", "Choose whether to add ice", "请选择是否加冰")
           : (isCakePreorder(v) ? t("В предзаказ", "Add to pre-order") : inCart ? t("Добавить ещё", "Add more") : t("В заказ", "Add to order")) + (p != null ? " · " + price(p * st.qty) : "")}</button></div></div>
   </div>`;
 }
@@ -1442,10 +1527,12 @@ function renderCart() {
       <button class="link" data-remove-diameter="${i}">${t("Убрать", "Remove")}</button></div>` : "";
     const f = r.item.flavors?.find(f => f.id === l.flavor);
     const p = unitPrice(l, r), extras = addonsOf(l);
+    const preparation = drinkSummary(l);
     const details = [r.v.unit === "cut" ? cutText(r.v.amount) : isCakePreorder(r.v) ? diameterText(r.v.amount) + t(" · предзаказ", " · pre-order") : r.v.unit !== "pc" ? r.v.amount + " " + unit(r.v.unit) : null, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
     const ok = available(l.id, l.flavor, r.v);
     const removed = excludedComponents(r.v, l).map(component => L(component.name)).filter(Boolean);
     return `<div class="row cart-line">${thumb(l.id)}<div class="row-content"><div class="info"><span class="name word-label">${productText(L(r.item.name))}</span><span class="meta word-label">${productText(details)}</span>
+      ${preparation ? `<span class="drink-notes">${productText(preparation)}</span>` : ""}
       ${extras.length ? `<span class="meta word-label" style="color:var(--blue);font-weight:600">+ ${productText(extras.map(a => addonName(a).toLowerCase()).join(", "))}</span>` : ""}
       ${renderRemovedIngredients(removed)}
       ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
@@ -1792,6 +1879,11 @@ const onField = (e) => {
   const id = e.target.id, v = e.target.value;
   if (id === "q") { S.query = v; render(); }
   else if (id === "x-q" && S.extras) { S.extras.q = v; render(); }
+  else if (id === "drink-syrup" && S.item && BUMBLE_SYRUPS.has(S.item.id)) {
+    if (v !== "" && !replacementSyrups().some(a => a.id === v)) return;
+    S.item.syrupId = v;
+    if (e.type === "change") render();
+  }
   else if (id === "a-phone") {
     S.account.phone = e.type === "input" ? typedPhone(e) : phoneText(v);
     if (e.target.value !== S.account.phone) e.target.value = S.account.phone;
@@ -1890,6 +1982,19 @@ document.addEventListener("click", async (e) => {
   if (d.size) { S.item.size = +d.size; render(); return; }
   if (d.milk) { S.item.milk = d.milk; render(); return; }
   if (d.flavor) { S.item.flavor = d.flavor; render(); return; }
+  if (d.drinkTemp && S.item) {
+    const current = drinkTemperature(S.item.id, S.item);
+    if (current && current !== d.drinkTemp && ["hot", "cold"].includes(d.drinkTemp)) {
+      S.item.temperature = d.drinkTemp;
+      delete S.item.diluteIce;
+      render();
+    }
+    return;
+  }
+  if (d.drinkIce && S.item && needsIceAnswer(S.item.id, drinkTemperature(S.item.id, S.item))) {
+    if (["yes", "no"].includes(d.drinkIce)) { S.item.diluteIce = d.drinkIce === "yes"; render(); }
+    return;
+  }
   if (d.itemSauce != null || d.omit != null) { updateIngredientSelection(d); return; }
   if (d.removeDiameter != null) {
     const i = +d.removeDiameter;
@@ -1926,7 +2031,7 @@ document.addEventListener("click", async (e) => {
   if (d.choice) { const [i, id] = d.choice.split("|"); S.choice[i] = id || null; render(); return; }
   switch (d.act) {
     case "dessert-push": return toggleDessertPush();
-    case "lang": S.lang = S.lang === "ru" ? "en" : "ru"; store.set("lang", S.lang); render(); break;
+    case "lang": S.lang = LANGUAGES[(LANGUAGES.indexOf(S.lang) + 1) % LANGUAGES.length]; store.set("lang", S.lang); render(); break;
     case "close-promo-post": closePromoPost(); break;
     case "clear": S.query = ""; render(); break;
     case "hint": store.set("hintClosed", true); render(); break;
@@ -1943,6 +2048,7 @@ document.addEventListener("click", async (e) => {
       const st = S.item, extras = S.extras;
       const item = st && findItem(st.id);
       if (!item || (d.act === "add" ? extras : !extras || extras.page)) break;
+      if (needsIceAnswer(item.id, drinkTemperature(item.id, st)) && typeof st.diluteIce !== "boolean") break;
       const v = draftVariant(item, st);
       if (!available(item.id, st.flavor, v) || (item.flavors?.length && !st.flavor) || !fits(item, v, st.flavor, st.qty)) {
         S.extras = null; render(); break;
@@ -2122,6 +2228,12 @@ document.addEventListener("click", async (e) => {
   let rounds = 0;
   setInterval(async () => {
     if (document.hidden) return;
+    const hours = document.getElementById("menu-hours");
+    if (hours) {
+      const now = local(), status = hoursStatus(now);
+      if (hours.textContent !== status) hours.textContent = status;
+      hours.classList.toggle("closed", !isOpen(now));
+    }
     const showingEarlyQr = S.pay === true && isEarlySbp(S.myOrder);
     const before = JSON.stringify([S.history.map(o => [o.id, o.status, o.updated_at]), S.myOrder?.status, S.myOrder?.updated_at, S.myRef]);
     if (S.session && (S.myRef || S.tab !== "menu" || rounds % 12 === 0)) await refreshMyOrders();

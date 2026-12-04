@@ -1,8 +1,8 @@
 {
- "versionCode": 68,
- "versionName": "2.0.6",
- "notes": "Сделали фон немного теплее, уплотнили ленту акций и новинок и добавили выбор кадра при загрузке фото.",
- "apk": "https://github.com/virety/dad-app/releases/download/v2.0.6/DAD.apk",
- "size": 28765104,
+ "versionCode": 69,
+ "versionName": "2.0.7",
+ "notes": "Добавили выбор температуры и льда, бесплатную замену сиропа в бамблах и перевод часов работы и акций. Уточнили оттенок фона.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v2.0.7/DAD.apk",
+ "size": 28764944,
  "date": "2026-12-05"
 }

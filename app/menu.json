@@ -3117,9 +3117,9 @@
                 }
               ],
               "description": {
-                "ru": "Эспрессо, сваренный прямо в горячую воду. Чистый чёрный кофе без молока.",
-                "en": "Espresso brewed straight into hot water. Clean black coffee without milk.",
-                "zh": "浓缩咖啡直接萃取到热水中。不加奶的纯黑咖啡。"
+                "ru": "Эспрессо с водой. Чистый чёрный кофе без молока.",
+                "en": "Espresso with water. Clean black coffee without milk.",
+                "zh": "浓缩咖啡加水，不加奶。"
               }
             },
             {
@@ -3308,7 +3308,7 @@
               ],
               "description": {
                 "ru": "Двойной эспрессо с молоком, взбитым в плотную однородную пену. Можно на безлактозном, банановом, кокосовом или миндальном молоке.",
-                "en": "Double espresso with milk steamed into a dense, even foam. Available with lactose-free, banana, coconut or almond milk.",
+                "en": "Double espresso with a dense, even milk foam. Available with lactose-free, banana, coconut or almond milk.",
                 "zh": "双份浓缩加打成细密奶泡的牛奶。可选无乳糖奶、香蕉奶、椰奶或杏仁奶。"
               }
             },
@@ -3469,9 +3469,9 @@
                 }
               ],
               "description": {
-                "ru": "Эспрессо с большим количеством горячего молока и тонким слоем пены. Можно на безлактозном, банановом, кокосовом или миндальном молоке.",
-                "en": "Espresso with plenty of steamed milk and a thin layer of foam. Available with lactose-free, banana, coconut or almond milk.",
-                "zh": "浓缩咖啡加大量热牛奶和薄薄一层奶泡。可选无乳糖奶、香蕉奶、椰奶或杏仁奶。"
+                "ru": "Эспрессо с большим количеством молока. Можно на безлактозном, банановом, кокосовом или миндальном молоке.",
+                "en": "Espresso with plenty of milk. Available with lactose-free, banana, coconut or almond milk.",
+                "zh": "浓缩咖啡加大量牛奶。可选无乳糖奶、香蕉奶、椰奶或杏仁奶。"
               }
             },
             {
@@ -4013,9 +4013,9 @@
                 }
               ],
               "description": {
-                "ru": "Холодный: апельсиновый сок с карамельным сиропом, лёд и двойной эспрессо сверху. Освежает и бодрит.",
-                "en": "Iced: orange juice with caramel syrup, ice and a double espresso on top. Refreshing and energising.",
-                "zh": "冰饮：橙汁加焦糖糖浆和冰，顶部倒入双份浓缩。清爽提神。"
+                "ru": "Двойной эспрессо с апельсиновым соком. В классическом рецепте — карамельный сироп.",
+                "en": "Double espresso with orange juice. The classic recipe uses caramel syrup.",
+                "zh": "双份浓缩咖啡搭配橙汁。经典配方使用焦糖糖浆。"
               }
             },
             {
@@ -4041,9 +4041,9 @@
                 }
               ],
               "description": {
-                "ru": "Холодный: вишнёвый сок с вишнёвым сиропом, лёд и двойной эспрессо сверху. Ягодный и бодрящий.",
-                "en": "Iced: cherry juice with cherry syrup, ice and a double espresso on top. Berry-bright and energising.",
-                "zh": "冰饮：樱桃汁加樱桃糖浆和冰，顶部倒入双份浓缩。果香提神。"
+                "ru": "Двойной эспрессо с вишнёвым соком. В классическом рецепте — вишнёвый сироп.",
+                "en": "Double espresso with cherry juice. The classic recipe uses cherry syrup.",
+                "zh": "双份浓缩咖啡搭配樱桃汁。经典配方使用樱桃糖浆。"
               }
             }
           ]
