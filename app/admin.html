@@ -1029,7 +1029,8 @@ function renderPromoPostEditor() {
     <label class="f" for="pp-summary">Краткое описание в ленте</label><textarea class="field" id="pp-summary" maxlength="160" rows="2"${locked}>${esc(typed.summary)}</textarea>
     <label class="f" for="pp-description">Полное описание акции</label><textarea class="field" id="pp-description" maxlength="6000" rows="6"${locked}>${esc(typed.description)}</textarea>
     <label class="f" for="pp-photo">Фото акции</label>
-    ${src ? `<img src="${esc(src)}" alt="Фото акции" style="display:block;width:100%;max-height:230px;object-fit:cover;border-radius:12px;margin-bottom:8px">` : ""}
+    ${src ? `<div><img id="pp-preview" src="${esc(src)}" alt="Фото акции" style="display:block;width:100%;max-height:230px;object-fit:contain;border-radius:16px;margin-bottom:8px"></div>
+      <p id="pp-preview-error" class="note" hidden>Фото не открылось. Можно выбрать его заново.</p>` : ""}
     <input class="field" id="pp-photo" type="file" accept="image/*"${locked}>
     ${post.file ? `<p class="note">${esc(post.file.name)}</p>` : ""}
     ${src ? `<button class="link" data-act="clear-promo-post-photo"${locked}>Убрать фото</button>` : ""}
@@ -1048,16 +1049,37 @@ function closePromoPost() {
 function openPromoPost(row = {}) {
   closePromoPost();
   S.promo = null;
-  S.promoPost = { ...row, id: row.id || crypto.randomUUID(), file: null, preview: "", busy: false, error: "",
+  S.promoPost = { ...row, id: row.id || crypto.randomUUID(), file: null, preview: "", uploadedPath: null, busy: false, error: "",
     typed: { title: row.title || "", summary: row.summary || "", description: row.description || "" } };
   render();
 }
 
-async function promoPostImage(file) {
-  const image = await createImageBitmap(file).catch(() => { throw new Error("Выберите фото в JPG, PNG или WebP."); });
+function loadPromoPostPhoto(src) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    const finish = (ok) => {
+      clearTimeout(timer);
+      image.onload = image.onerror = null;
+      if (ok) resolve(image);
+      else reject(new Error("Фото пока недоступно. Попробуйте сохранить ещё раз."));
+    };
+    const timer = setTimeout(() => finish(false), 15000);
+    image.onload = () => finish(image.naturalWidth > 0);
+    image.onerror = () => finish(false);
+    image.src = src;
+  });
+}
+
+async function promoPostImage(file, preview) {
+  let image;
+  try { image = await createImageBitmap(file); }
+  catch {
+    try { image = await loadPromoPostPhoto(preview); }
+    catch { throw new Error("Выберите фото в JPG, PNG или WebP."); }
+  }
   const path = `promo-posts/${crypto.randomUUID()}.jpg`;
   try { await uploadJpeg(path, image, Math.min(1, 1400 / Math.max(image.width, image.height)), 0.82); }
-  finally { image.close(); }
+  finally { image.close?.(); }
   return path;
 }
 
@@ -1074,10 +1096,10 @@ async function savePromoPost(action) {
     let body = { published_at: null };
     if (action !== "unpublish") {
       if (post.file) {
-        post.image_path = await promoPostImage(post.file);
-        post.file = null;
+        post.uploadedPath ||= await promoPostImage(post.file, post.preview);
+        await loadPromoPostPhoto(`${promoPostPhoto(post.uploadedPath)}?verify=${Date.now()}`);
       }
-      body = { ...fields, image_path: post.image_path || null, published_at: post.published_at || (action === "publish" ? "now" : null) };
+      body = { ...fields, image_path: post.uploadedPath || post.image_path || null, published_at: post.published_at || (action === "publish" ? "now" : null) };
     }
     const table = "/rest/v1/promo_posts";
     const rows = post.updated_at
@@ -1329,6 +1351,12 @@ document.addEventListener("input", (ev) => {
   }
   if (ev.target.id === "b-text") S.broadcastText = ev.target.value;
 });
+document.addEventListener("error", (ev) => {
+  if (ev.target.id !== "pp-preview") return;
+  ev.target.parentElement?.remove();
+  const note = document.getElementById("pp-preview-error");
+  if (note) note.hidden = false;
+}, true);
 document.addEventListener("change", async (ev) => {
   if (ev.target.id === "pastry-act-day" && isAdmin()) {
     S.pastryAct.day = ev.target.value;
@@ -1350,6 +1378,7 @@ document.addEventListener("change", async (ev) => {
     if (post.preview) URL.revokeObjectURL(post.preview);
     post.file = file;
     post.preview = URL.createObjectURL(file);
+    post.uploadedPath = null;
     post.error = "";
     return render();
   }
@@ -1464,7 +1493,7 @@ document.addEventListener("click", async (ev) => {
       const post = S.promoPost;
       if (!isAdmin() || !post || post.busy) return;
       if (post.preview) URL.revokeObjectURL(post.preview);
-      Object.assign(post, { preview: "", file: null, image_path: null });
+      Object.assign(post, { preview: "", file: null, image_path: null, uploadedPath: null });
       return render();
     }
     case "save-promo-post": return savePromoPost("save");
