@@ -1,8 +1,8 @@
 {
- "versionCode": 63,
- "versionName": "2.0.1",
- "notes": "Добавили ленту новинок над разделами меню. В ней собраны новые блюда, десерты и напитки. Названия в карточках видны целиком.",
- "apk": "https://github.com/virety/dad-app/releases/download/v2.0.1/DAD.apk",
+ "versionCode": 64,
+ "versionName": "2.0.2",
+ "notes": "Обновили карточки новинок и добавили в меню публикации акций с фото и подробным описанием.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v2.0.2/DAD.apk",
  "size": 28732292,
  "date": "2026-12-04"
 }

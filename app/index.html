@@ -57,18 +57,19 @@
   .status { text-align: center; font-weight: 700; font-size: 14px; margin: 2px 0 0; }
   .status.closed { color: var(--warn); }
   .news-rail { display: flex; gap: 8px; overflow-x: auto; margin-top: 12px; padding: 2px 0 5px; scroll-snap-type: x proximity; }
-  .news-card { flex: 0 0 clamp(144px, 44vw, 188px); display: flex; flex-direction: column; position: relative; isolation: isolate;
-    border-radius: 12px; min-height: 94px; overflow: hidden; text-align: left; color: #fff; background: var(--blue); scroll-snap-align: start; }
-  .news-card:first-child { flex-basis: clamp(166px, 50vw, 232px); }
-  .news-card:focus-visible { outline: 2px solid white; outline-offset: -4px; }
-  .news-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; }
-  .news-photo:not(img) { display: grid; place-items: start end; padding: 10px 12px; font-weight: 800; letter-spacing: .1em; color: #fff; opacity: .42; }
-  .news-caption { margin-top: auto; display: flex; align-items: flex-end; justify-content: space-between; gap: 5px; width: 100%;
-    padding: 18px 10px 8px; background: linear-gradient(transparent, rgba(16, 26, 90, .88) 50%); font-size: .79rem; font-weight: 700; }
-  .news-card:first-child .news-caption { font-size: .95rem; }
-  .news-title { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-  .news-caption .whole-word { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
-  .news-back { margin-top: 6px; }
+  .news-card { flex: 0 0 min(308px, calc(100% - 18px)); display: grid; grid-template-columns: 36% minmax(0, 1fr);
+    border: 1px solid var(--hair); border-radius: 14px; min-height: 124px; overflow: hidden;
+    text-align: left; background: var(--bg); scroll-snap-align: start; }
+  .news-card:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
+  .news-image { position: relative; background: var(--tint); display: grid; place-items: center; font-size: .8rem; font-weight: 700; }
+  .news-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .news-photo:not(img) { display: grid; place-items: center; }
+  .news-caption { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px;
+    padding: 8px 10px; line-height: 1.3; overflow-wrap: anywhere; }
+  .news-kind { font-size: .625rem; font-weight: 800; letter-spacing: .04em; }
+  .news-title, .news-price { font-size: .875rem; font-weight: 750; }
+  .news-summary { font-size: .75rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .news-caption .whole-word { display: inline-block; max-width: 100%; white-space: normal; vertical-align: top; }
   .sections { display: flex; border-top: 1.5px solid var(--rule); margin-top: 12px; }
   .sections button { flex: 1; padding: 12px 0 0; font-weight: 900; font-size: 20px; text-transform: uppercase; display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .sections button::after { content: ""; width: 48px; height: 3px; background: transparent; }
@@ -157,6 +158,10 @@
   .extras h3 { font-weight: 900; font-size: 25px; text-transform: uppercase; margin: 0; }
   @keyframes up { from { transform: translateY(24px); opacity: 0; } }
   .sheet .hero { width: 100%; height: 320px; object-fit: cover; display: block; background: var(--tint); }
+  .promo-sheet { overscroll-behavior: contain; }
+  .promo-sheet .hero { height: auto; max-height: min(65vh, 480px); object-fit: contain; }
+  .promo-sheet .hero:not(img) { aspect-ratio: 16 / 9; display: grid; place-items: center; }
+  .promo-sheet .promo-description { font-size: 1rem; margin: 0; }
   .sheet .body { max-width: 560px; margin: 0 auto; padding: 16px 16px calc(110px + var(--safe-b)); }
   .sheet.has-cart-summary .body { padding-bottom: calc(150px + var(--safe-b)); }
   .close { position: fixed; top: calc(var(--safe-t) + 12px); left: 12px; width: 44px; height: 44px; border-radius: 50%; background: #fff; display: grid; place-items: center; box-shadow: 0 2px 10px rgba(0,0,0,.12); z-index: 31; font-size: 25px; }
@@ -352,7 +357,7 @@ const savedCart = store.get("cart", []);
 
 const S = {
   lang: store.get("lang", (navigator.language || "ru").startsWith("ru") ? "ru" : "en"),
-  tab: "menu", section: "kitchen", query: "", newsOpen: false, freshItems: [],
+  tab: "menu", section: "kitchen", query: "", freshItems: [], promoPosts: [], promoPostId: null,
   bundled: null, menu: null, custom: [], prices: {}, stop: new Set(store.get("stop", [])), photos: store.get("photos", null) || {}, photosReady: store.get("photos", null) != null, paused: false, hours: store.get("hours", null), addons: store.get("addons", []), promos: store.get("promos", []), milkExtra: store.get("milkExtra", {}), stock: {}, extras: null,
   cart: Array.isArray(savedCart) ? savedCart.filter(line => typeof line?.id === "string").map(({ item_comment, ...line }) => line) : [],
   session: store.get("session", null), myRef: store.get("myRef", null),
@@ -624,11 +629,13 @@ const itemAvailable = (item) => offeredVariants(item).some(v => item.flavors?.le
 const photoUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/${S.photos[id]}` : (S.photosReady && PHOTOS.has(id) ? `photos/${id}.jpg` : null);
 // The small copy for lists (about 20 KB instead of 200): "t/<path>" next to the photo; older uploads fall back to the big one.
 const thumbUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/t/${S.photos[id]}` : (S.photosReady && PHOTOS.has(id) ? `photos/t/${id}.jpg` : null);
+const promoPhotoUrl = (path) => /^promo-posts\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(path)
+  ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/${path}` : null;
 let PHOTOS = new Set();
 let PHOTO_CREDITS = {};
 
 async function loadServer() {
-  const [custom, prices, stop, photos, settings, addons, promos, stock] = await Promise.all([
+  const [custom, prices, stop, photos, settings, addons, promos, stock, promoPosts] = await Promise.all([
     api("/rest/v1/menu_items?select=*&order=created_at.asc").catch(() => null),
     api("/rest/v1/prices?select=item_id,amount,price").catch(() => null),
     api("/rest/v1/stoplist?select=item_id").catch(() => null),
@@ -637,8 +644,13 @@ async function loadServer() {
     api("/rest/v1/addons?select=*&order=kind.asc,name.asc").catch(() => null),
     api("/rest/v1/promos?select=*&order=created_at.asc").catch(() => null),
     api("/rest/v1/stock?select=item_id,cut,left_units").catch(() => null),
+    api("/rest/v1/promo_posts?select=id,title,summary,description,image_path,published_at&published_at=not.is.null&order=published_at.desc").catch(() => null),
   ]);
   if (promos) { S.promos = promos; store.set("promos", promos); }
+  if (Array.isArray(promoPosts)) {
+    S.promoPosts = promoPosts.filter(post => safeItemId(post?.id) && post.published_at && Date.parse(post.published_at) <= Date.now());
+    if (!S.promoPosts.some(post => post.id === S.promoPostId)) S.promoPostId = null;
+  }
   if (stock) S.stock = Object.fromEntries(stock.map(r => [r.item_id, r]));
   if (custom) S.custom = custom;
   if (addons) { S.addons = addons; store.set("addons", addons); }
@@ -952,20 +964,7 @@ function thumb(id, cls = "thumb", card = false) {
   const set = card ? ` srcset="${esc(u)} 320w, ${esc(photoUrl(id))} 1200w" sizes="(min-width: 700px) 300px, 56px"` : "";
   return u ? `<img class="${cls}" src="${esc(u)}"${set} data-full="${esc(photoUrl(id))}" onerror="if(this.dataset.full&&this.src!==this.dataset.full){this.removeAttribute('srcset');this.src=this.dataset.full}else{this.style.visibility='hidden'}" alt="" loading="lazy" decoding="async">` : `<div class="${cls}">DAD</div>`;
 }
-function renderNewsRail() {
-  if (!S.freshItems.length) return "";
-  const title = t("Новинки", "What's new");
-  const cover = S.freshItems.find(item => thumbUrl(item.id)) || S.freshItems[0];
-  const image = item => `<div aria-hidden="true">${thumb(item.id, "news-photo")}</div>`;
-  return `<section class="news-rail" id="news-rail" aria-label="${esc(title)}">
-    <button class="news-card" data-act="open-news">${image(cover)}
-      <span class="news-caption"><span class="news-title">${esc(title)}</span><span aria-hidden="true">→</span></span></button>
-    ${S.freshItems.map(item => `<button class="news-card" data-item="${esc(item.id)}">${image(item)}
-      <span class="news-caption"><span class="news-title">${productText(L(item.name))}</span></span></button>`).join("")}
-  </section>`;
-}
-function itemRow(item) {
-  const v = defVariant(item), ok = itemAvailable(item);
+function menuPrice(item, v, ok) {
   // Sorts with their own price: always «от» the cheapest, «от 450 ₽».
   const sortPrices = (item.flavors || []).map(f => sortPrice(item, v, f.id)).filter(x => x != null);
   const from = sortPrices.length > 0 && (item.flavors || []).some(f => S.prices[item.id + ":" + f.id]?.[v.amount] != null);
@@ -976,17 +975,75 @@ function itemRow(item) {
   const p = from ? Math.min(...sortPrices) : bySize ? Math.min(...sizePrices) : sortPrice(item, v, null);
   const promo = ok && p != null ? promoFor(item) : null;
   const fullP = promo ? (from ? Math.min(...(item.flavors || []).map(f => fullSortPrice(item, v, f.id)).filter(x => x != null)) : fullSortPrice(item, v, null)) : null;
+  return { p, promo, fullP, from: from || bySize };
+}
+
+function shortItemDescription(item) {
+  const description = L(item.description) || "";
+  return (description.match(/^.*?[.!?。](\s|$)/)?.[0] ?? description).trim();
+}
+
+const newLabel = () => t("НОВИНКА", "NEW");
+const dealLabel = () => t("АКЦИЯ", "OFFER");
+
+function newsCard({ target, image, kind, title, summary, cost }) {
+  return `<button class="news-card" ${target}>
+    <div class="news-image" aria-hidden="true">${image}</div>
+    <span class="news-caption"><span class="news-kind">${kind}</span><span class="news-title">${productText(title)}</span>
+      ${summary ? `<span class="news-summary">${productText(summary)}</span>` : ""}
+      ${cost ? `<span class="news-price">${esc(cost)}</span>` : ""}</span></button>`;
+}
+
+function renderNewsRail() {
+  if (!S.freshItems.length && !S.promoPosts.length) return "";
+  const deals = S.promoPosts.map(post => {
+    const image = promoPhotoUrl(post.image_path);
+    return newsCard({ target: `data-promo-post="${esc(post.id)}"`,
+      image: image ? `<img class="news-photo" src="${esc(image)}" alt="" loading="lazy" decoding="async">` : "DAD",
+      kind: dealLabel(), title: post.title, summary: post.summary });
+  });
+  const arrivals = S.freshItems.map(item => {
+    const { p, from } = menuPrice(item, defVariant(item), itemAvailable(item));
+    const cost = p == null ? t("Цена на кассе", "Price at the counter") : (from ? t("от ", "from ") : "") + price(p);
+    return newsCard({ target: `data-item="${esc(item.id)}"`, image: thumb(item.id, "news-photo"),
+      kind: newLabel(), title: L(item.name), summary: shortItemDescription(item), cost });
+  });
+  return `<section class="news-rail" id="news-rail" aria-label="${t("Акции и новинки", "Offers and new items")}">${deals.join("")}${arrivals.join("")}</section>`;
+}
+
+function renderPromoPost(id) {
+  const post = S.promoPosts.find(value => value.id === id);
+  if (!post) return "";
+  const image = promoPhotoUrl(post.image_path);
+  return `<section class="sheet promo-sheet" id="promo-sheet" role="dialog" aria-modal="true" aria-labelledby="promo-post-title">
+    <button class="close" data-act="close-promo-post" aria-label="${t("Назад", "Back")}">←</button>
+    ${image ? `<img class="hero" src="${esc(image)}" alt="">` : `<div class="hero" aria-hidden="true">DAD</div>`}
+    <article class="body stack">
+      <div><div class="news-kind">${dealLabel()}</div><h3 id="promo-post-title" class="item-copy item-title" tabindex="-1">${productText(post.title)}</h3></div>
+      <p class="item-copy promo-description">${productText(post.description)}</p>
+    </article></section>`;
+}
+
+function closePromoPost() {
+  const id = S.promoPostId;
+  S.promoPostId = null;
+  render();
+  Array.from(document.querySelectorAll("[data-promo-post]")).find(el => el.dataset.promoPost === id)?.focus({ preventScroll: true });
+}
+
+function itemRow(item) {
+  const v = defVariant(item), ok = itemAvailable(item);
+  const { p, promo, fullP, from } = menuPrice(item, v, ok);
   const sizes = isCut(item) ? offeredVariants(item).filter(v => v.unit === "cut").map(v => cutText(v.amount)).join(" · ")
     : [...new Set(item.variants.map(v => v.amount))].join(" / ") + " " + unit(v.unit);
   const whole = isCut(item) ? item.variants.find(v => v.amount === 1) : null, wp = whole ? sortPrice(item, whole, null) : null;
   const meta = v.unit === "pc" ? "" : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
-  // A short description: the first sentence of the full one on the item page.
-  const short = item.description ? (L(item.description).match(/^.*?[.!?。](\s|$)/) || [L(item.description)])[0].trim() : "";
+  const short = shortItemDescription(item);
   const fresh = S.freshItems.includes(item);
   return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, "thumb", true)}
-    <div class="row-content"><div class="info">${fresh ? `<span class="badge">${t("НОВИНКА", "NEW")}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
+    <div class="row-content"><div class="info">${fresh ? `<span class="badge">${newLabel()}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
       ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
-    ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${from || bySize ? t("от ", "from ") : ""}${price(p)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
+    ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${from ? t("от ", "from ") : ""}${price(p)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
 }
 function topBar(right = "") {
   return `<div class="top"><button class="lang left" data-act="lang">${S.lang.toUpperCase()}</button><div class="brand"><div class="logo">DAD</div><small>dreams and dreamers</small></div><div class="right">${right}</div></div>`;
@@ -1014,11 +1071,6 @@ function renderMenu() {
       [i.name.ru, i.name.en, i.name.zh].some(n => n && n.toLowerCase().includes(q)));
     body = `<p class="note" style="margin:12px 0 4px">${t("Найдено:", "Found:")} ${found.length}</p><div class="items">${found.map(itemRow).join("")}</div>` +
       (found.length ? "" : `<div class="empty"><b>${t("Ничего не найдено", "Nothing found")}</b></div>`);
-  } else if (S.newsOpen) {
-    body = `<button class="link news-back" data-act="close-news">← ${t("Меню", "Menu")}</button>
-      <h1 id="news-heading" tabindex="-1">${t("Новинки", "What's new")}</h1>
-      ${S.freshItems.length ? `<div class="items">${S.freshItems.map(itemRow).join("")}</div>`
-      : `<div class="empty"><b>${t("Пока нет новинок", "No new items yet")}</b></div>`}`;
   } else {
     const section = S.menu.sections.find(s => s.id === S.section) || S.menu.sections[0];
     body = `<h1>${t("Меню", "Menu")}</h1><p class="sub">${t("Азиатская кондитерская и кофейня", "Asian patisserie & coffee")}</p>
@@ -1305,6 +1357,7 @@ async function openDessertFromPush(id) {
   if (!S.bundled) { S.dessertPush.pendingItem = id; return; }
   if (safeItemId(id) && !findItem(id)) { await loadServer(); merge(); }
   const item = safeItemId(id) && findItem(id);
+  S.promoPostId = null;
   S.item = item && !item.hidden ? { id } : null;
   S.extras = null;
   if (!S.item) { S.tab = "menu"; S.pay = null; }
@@ -1573,10 +1626,11 @@ function render() {
   if (typeof S.pay === "number" && (!deliveryDue(S.myOrder) || S.myOrder.delivery_fee !== S.pay)) S.pay = null;
   const keepScroll = window.scrollY;
   const sheetScroll = document.getElementById("sheet")?.scrollTop;
+  const promoScroll = document.getElementById("promo-sheet")?.scrollTop;
   const newsScroll = document.getElementById("news-rail")?.scrollLeft;
   const focus = document.activeElement?.id, caret = document.activeElement?.selectionStart;
   let html = S.tab === "order" ? renderCart() : S.tab === "account" ? renderAccount() : renderMenu();
-  html += tabs() + (S.item ? renderItem() : "") + (S.item && S.extras ? renderExtras() : "");
+  html += tabs() + (S.item ? renderItem() : "") + (S.item && S.extras ? renderExtras() : "") + (S.promoPostId ? renderPromoPost(S.promoPostId) : "");
   if (window.morphdom) {
     // Only what changed is touched: the field being typed in keeps its keyboard (digits stay digits on iPhone),
     // photos are not loaded again and the QR stays drawn.
@@ -1589,11 +1643,15 @@ function render() {
     if (focus) { const el = document.getElementById(focus); if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch {} } }
     const sheet = document.getElementById("sheet");
     if (sheet && sheetScroll != null) sheet.scrollTop = sheetScroll;
+    const promoSheet = document.getElementById("promo-sheet");
+    if (promoSheet && promoScroll != null) promoSheet.scrollTop = promoScroll;
     const newsRail = document.getElementById("news-rail");
     if (newsRail && newsScroll != null) newsRail.scrollLeft = newsScroll;
   }
   document.documentElement.lang = S.lang;
-  document.body.style.overflow = S.item || S.pay ? "hidden" : "";
+  const promoSheet = document.getElementById("promo-sheet");
+  if (promoSheet) for (const child of $app.children) child.inert = child !== promoSheet;
+  document.body.style.overflow = S.item || S.pay || promoSheet ? "hidden" : "";
   const street = document.getElementById("c-street");
   if (street) {
     const expanded = !document.getElementById("delivery-streets").hidden;
@@ -1765,23 +1823,28 @@ document.addEventListener("keydown", (e) => {
       return;
     }
   }
+  if (e.key === "Escape" && S.promoPostId) { e.preventDefault(); closePromoPost(); return; }
   if (e.key === "Escape" && S.item) { S.item = null; S.extras = null; render(); }
 });
 document.addEventListener("click", async (e) => {
+  if (e.target.id === "promo-sheet" && S.promoPostId) { closePromoPost(); return; }
   if (e.target.id === "sheet" && S.item) { S.item = null; S.extras = null; render(); return; }
   const b = e.target.closest("button, [data-item]"); if (!b) return;
   const d = b.dataset, c = S.checkout, a = S.account;
   if (d.deliveryStreet) { chooseDeliveryStreet(d.deliveryStreet); return; }
   if (d.tab) {
     closeStreetPicker();
-    if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.newsOpen = false; S.item = null; window.scrollTo(0, 0); }
+    if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
     if (d.tab === "order") { S.viewing = false; S.pay = null; }
-    S.tab = d.tab; S.item = null; S.extras = null; render(); window.scrollTo(0, 0);
+    S.tab = d.tab; S.item = null; S.extras = null; S.promoPostId = null; render(); window.scrollTo(0, 0);
     if (d.tab === "account") {
       if (!S.dessertPush.registration) void prepareDessertPush();
       await refreshMyOrders(); render();
     }
     return;
+  }
+  if (d.promoPost && S.promoPosts.some(post => post.id === d.promoPost)) {
+    S.promoPostId = d.promoPost; render(); document.getElementById("promo-post-title")?.focus({ preventScroll: true }); return;
   }
   if (d.item) { S.item = { id: d.item }; render(); document.getElementById("sheet")?.scrollTo(0, 0); return; }
   if (d.section) { S.section = d.section; render(); return; }
@@ -1826,10 +1889,7 @@ document.addEventListener("click", async (e) => {
   switch (d.act) {
     case "dessert-push": return toggleDessertPush();
     case "lang": S.lang = S.lang === "ru" ? "en" : "ru"; store.set("lang", S.lang); render(); break;
-    case "open-news":
-      S.newsOpen = true; render(); window.scrollTo(0, 0); document.getElementById("news-heading")?.focus({ preventScroll: true }); break;
-    case "close-news":
-      S.newsOpen = false; render(); document.querySelector('[data-act="open-news"]')?.focus({ preventScroll: true }); break;
+    case "close-promo-post": closePromoPost(); break;
     case "clear": S.query = ""; render(); break;
     case "hint": store.set("hintClosed", true); render(); break;
     case "close": S.item = null; S.extras = null; render(); break;
