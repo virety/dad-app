@@ -6,7 +6,7 @@
 <title>Меню DAD — заказ онлайн · кофейня во Владивостоке</title>
 <link rel="canonical" href="https://virety.github.io/dad-app/app/">
 <meta name="description" content="Меню DAD, заказ заранее и оплата по QR. Владивосток, ул. Адмирала Фокина, 14.">
-<meta name="theme-color" content="#FDFBF2">
+<meta name="theme-color" content="#FCF9EB">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="DAD">
@@ -21,7 +21,7 @@
 <style>
   :root {
     --blue: #28369A; --tint: #EEF0FA; --muted: #7F86BC; --rule: #C9CDEA; --hair: rgba(40,54,154,.15);
-    --warn: #C8551E; --bg: #FDFBF2;
+    --warn: #C8551E; --bg: #FCF9EB;
     --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -57,30 +57,34 @@
   .status { text-align: center; font-weight: 700; font-size: 14px; margin: 2px 0 0; }
   .status.closed { color: var(--warn); }
   .news-rail { display: flex; align-items: stretch; gap: 8px; overflow-x: auto; margin-top: 12px; padding: 2px 0 5px; scroll-snap-type: x proximity; }
-  .news-card { flex: 0 0 min(308px, calc(100% - 18px)); display: grid; grid-template-columns: minmax(0, 45%) minmax(min-content, 1fr);
-    border: 1px solid var(--hair); border-radius: 18px; min-height: 154px; overflow: hidden;
+  .news-card { flex: 0 0 min(226px, calc(100% - 18px)); display: flex; flex-direction: column;
+    border: 1px solid var(--hair); border-radius: 18px; overflow: hidden;
     text-align: left; background: var(--bg); scroll-snap-align: start; }
   .news-card:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
-  .news-image { position: relative; align-self: center; aspect-ratio: 3 / 4; margin: 8px 0 8px 8px;
-    border-radius: 16px; overflow: hidden; background: var(--tint); display: grid; place-items: center;
+  .news-image { position: relative; flex: none; width: 100%; aspect-ratio: 16 / 9;
+    border-radius: 16px 16px 0 0; overflow: hidden; background: var(--tint);
     font-size: .8rem; font-weight: 700; }
   .news-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .news-photo:not(img) { display: grid; place-items: center; }
-  .news-photo[data-promo-photo] { object-fit: contain; background: var(--bg); }
-  .news-card.wide-promo, .news-card.without-promo-photo { grid-template-columns: minmax(0, 1fr); min-height: 0; }
-  .news-card.wide-promo { grid-template-rows: auto 1fr; }
-  .news-card.wide-promo .news-image { display: block; margin: 0; aspect-ratio: auto; border-radius: 16px 16px 0 0; }
+  .news-card[data-promo-post] .news-image { background: var(--bg); }
+  .news-card[data-promo-post] .news-photo { object-fit: contain; }
+  .news-card.wide-promo .news-image { aspect-ratio: auto; }
   .news-card.wide-promo .news-photo { position: static; display: block; height: auto; }
-  .news-card.wide-promo .news-caption { justify-content: flex-start; }
+  .news-card.without-promo-photo { justify-content: center; }
   .news-card.without-promo-photo .news-image { display: none; }
-  .news-caption { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px;
-    padding: 8px 10px; line-height: 1.3; overflow-wrap: anywhere; }
-  .news-kind { width: fit-content; padding: 4px 8px; border-radius: 999px; background: var(--blue); color: #fff;
+  .news-caption { display: flex; flex-direction: column; gap: 3px; min-width: 0;
+    padding: 8px 10px; line-height: 1.25; }
+  .news-kicker { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+  .news-kind { display: inline-flex; align-items: center; gap: 4px; width: fit-content; padding: 4px 8px;
+    border-radius: 999px; background: var(--blue); color: #fff;
     font-size: .75rem; font-weight: 800; line-height: 1.15; letter-spacing: .04em; white-space: nowrap; }
+  .news-kind svg { flex: none; width: 1em; height: 1em; }
   .news-title, .news-price { font-size: .875rem; font-weight: 750; }
   .price-amount { white-space: nowrap; }
-  .news-summary { font-size: .75rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-  .news-caption .whole-word { display: inline-block; max-width: 100%; white-space: normal; vertical-align: top; }
+  .news-title, .news-summary { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: normal; hyphens: none; }
+  .news-title { -webkit-line-clamp: 2; }
+  .news-summary { font-size: .75rem; -webkit-line-clamp: 1; }
+  .news-caption .whole-word { display: inline-block; max-width: 100%; vertical-align: top; overflow: hidden; text-overflow: ellipsis; }
   .sections { display: flex; border-top: 1.5px solid var(--rule); margin-top: 12px; }
   .sections button { flex: 1; padding: 12px 0 0; font-weight: 900; font-size: 20px; text-transform: uppercase; display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .sections button::after { content: ""; width: 48px; height: 3px; background: transparent; }
@@ -1017,13 +1021,14 @@ function shortItemDescription(item) {
 
 const newLabel = () => t("НОВИНКА", "NEW");
 const dealLabel = () => t("АКЦИЯ", "OFFER");
+const dealTag = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5h5.25l5.75 5.75-5.25 5.25L2.5 7.75z"/><circle cx="5.5" cy="5.5" r=".8"/></svg>';
 
-function newsCard({ target, image, kind, title, summary, cost, showImage = true }) {
-  return `<button class="news-card${showImage ? "" : " without-promo-photo"}" ${target}>
+function newsCard({ target, image, title, summary, cost, offer = false }) {
+  return `<button class="news-card${offer ? " without-promo-photo" : ""}" ${target}>
     <div class="news-image" aria-hidden="true">${image}</div>
-    <span class="news-caption"><span class="news-kind">${kind}</span><span class="news-title">${productText(title)}</span>
-      ${summary ? `<span class="news-summary">${productText(summary)}</span>` : ""}
-      ${cost ? `<span class="news-price">${cost}</span>` : ""}</span></button>`;
+    <span class="news-caption"><span class="news-kicker"><span class="news-kind">${offer ? dealTag + dealLabel() : newLabel()}</span>
+      ${cost ? `<span class="news-price">${cost}</span>` : ""}</span><span class="news-title">${productText(title)}</span>
+      ${summary ? `<span class="news-summary">${productText(summary)}</span>` : ""}</span></button>`;
 }
 
 function renderNewsRail() {
@@ -1032,14 +1037,13 @@ function renderNewsRail() {
     const image = promoPhotoUrl(post.image_path);
     return newsCard({ target: `data-promo-post="${esc(post.id)}"`,
       image: image ? `<img class="news-photo" src="${esc(image)}" data-promo-photo alt="" decoding="async">` : "",
-      showImage: false,
-      kind: dealLabel(), title: post.title, summary: post.summary });
+      offer: true, title: post.title, summary: post.summary });
   });
   const arrivals = S.freshItems.map(item => {
     const { p, from } = menuPrice(item, defVariant(item), itemAvailable(item));
     const cost = p == null ? t("Цена на кассе", "Price at the counter") : priceLabel(p, from);
     return newsCard({ target: `data-item="${esc(item.id)}"`, image: thumb(item.id, "news-photo"),
-      kind: newLabel(), title: L(item.name), summary: shortItemDescription(item), cost });
+      title: L(item.name), summary: shortItemDescription(item), cost });
   });
   return `<section class="news-rail" id="news-rail" aria-label="${t("Акции и новинки", "Offers and new items")}">${deals.join("")}${arrivals.join("")}</section>`;
 }
@@ -1052,7 +1056,7 @@ function renderPromoPost(id) {
     <button class="close" data-act="close-promo-post" aria-label="${t("Назад", "Back")}">←</button>
     ${image ? `<img class="hero" src="${esc(image)}" data-promo-photo alt="" decoding="async">` : ""}
     <article class="body stack">
-      <div><div class="news-kind">${dealLabel()}</div><h3 id="promo-post-title" class="item-copy item-title" tabindex="-1">${productText(post.title)}</h3></div>
+      <div><div class="news-kind">${dealTag}${dealLabel()}</div><h3 id="promo-post-title" class="item-copy item-title" tabindex="-1">${productText(post.title)}</h3></div>
       <p class="item-copy promo-description">${productText(post.description)}</p>
     </article></section>`;
 }

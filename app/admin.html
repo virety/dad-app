@@ -111,6 +111,14 @@
   .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
   .switch.on::after { left: 21px; }
   .photo-big { width: 100%; height: 200px; object-fit: cover; border-radius: 12px; background: var(--tint); display: block; }
+  .photo-crop { width: min(540px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 16px; border: 1px solid var(--rule); border-radius: 18px; color: var(--blue); }
+  .photo-crop::backdrop { background: rgba(22,28,62,.50); }
+  .photo-crop h2 { margin: 0 0 8px; }
+  .photo-crop canvas { display: block; max-width: 100%; max-height: 42dvh; margin: 10px auto; border-radius: 12px; background: var(--tint); touch-action: none; cursor: grab; }
+  .photo-crop canvas:active { cursor: grabbing; }
+  .photo-crop-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: center; }
+  .photo-crop input[type="range"] { width: 100%; margin: 6px 0; accent-color: var(--blue); }
+  .photo-crop-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--blue); color: #fff; padding: 10px 18px; border-radius: 999px; font-weight: 700; z-index: 9; }
 
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } nav { position: static; height: auto; flex-direction: row; flex-wrap: wrap; } nav .who { display: none; } main { padding: 20px 16px; } .grid3 { grid-template-columns: 1fr 1fr; } }
@@ -126,6 +134,24 @@
 </style>
 </head>
 <body>
+<dialog class="photo-crop" id="photo-crop" aria-labelledby="photo-crop-title">
+  <h2 id="photo-crop-title">Кадрирование фото</h2>
+  <div class="photo-crop-controls">
+    <label>Формат кадра<select class="field" id="photo-crop-ratio">
+      <option value="original">Исходный</option><option value="wide">16:9</option>
+      <option value="square">1:1</option><option value="portrait">3:4</option>
+    </select></label>
+    <label>Масштаб<input type="range" id="photo-crop-zoom" min="1" max="4" step="0.05" value="1"></label>
+  </div>
+  <canvas tabindex="0" aria-label="Предпросмотр кадра" aria-describedby="photo-crop-help"></canvas>
+  <p class="note" id="photo-crop-help">Перетащите фото или используйте стрелки на клавиатуре, чтобы выбрать область.</p>
+  <p class="error" id="photo-crop-error" role="alert" hidden></p>
+  <div class="photo-crop-actions">
+    <button type="button" class="btn sm" id="photo-crop-apply">Применить кадр</button>
+    <button type="button" class="btn line sm" id="photo-crop-original">Оставить оригинал</button>
+    <button type="button" class="btn line sm" id="photo-crop-cancel">Отмена</button>
+  </div>
+</dialog>
 <div id="root"></div>
 <script>
 /*
@@ -476,7 +502,7 @@ function renderEditor() {
       <button class="btn line sm" style="margin-top:8px" data-act="add-flavor" ${e.busy ? "disabled" : ""}>+ Добавить вкус</button>` : ""}
     ${e.error ? `<div class="error">${esc(e.error)}</div>` : ""}
     <div class="row" style="margin-top:18px;flex-wrap:wrap"><button class="btn" data-act="save-item" ${e.busy ? "disabled" : ""}>${e.busy ? "…" : e.isNew ? "Добавить в меню" : "Сохранить"}</button>
-      ${e.isNew ? `<label class="btn line">Фото…<input type="file" accept="image/*" hidden id="e-newphoto"></label>` : ""}
+      ${e.isNew ? `<label class="btn line">Фото…<input type="file" accept="image/*" hidden id="e-newphoto" ${e.busy ? "disabled" : ""}></label>${e.newPhoto ? `<span class="small">${esc(e.newPhoto.name)}</span>` : ""}` : ""}
       ${!e.isNew && it.hidden ? `<button class="btn line" data-act="unhide">Вернуть в меню</button>` : ""}
       ${!e.isNew && !it.hidden ? `<button class="btn danger" data-act="hide">${e.row.bundled ? "Убрать из меню" : "Удалить"}</button>` : ""}
       ${!e.isNew && e.row.edited ? `<button class="link" data-act="restore">Вернуть как было</button>` : ""}</div>
@@ -507,7 +533,6 @@ async function addMochiFlavor() {
 async function saveItem() {
   keepEditor();
   const e = S.edit, it = e.row?.item, t = e.typed;
-  if (e.isNew) e.newPhoto = document.getElementById("e-newphoto")?.files?.[0] || e.newPhoto;
   e.section = t["e-section"]; e.category = t["e-category"];
   const name = loc(t["e-name-ru"], t["e-name-en"], t["e-name-zh"]);
   if (!name) { e.error = "Введите название."; return render(); }
@@ -583,6 +608,124 @@ async function setHidden(hidden) {
   } catch (err) { e.error = problem(err); }
   render();
 }
+
+const PHOTO_CROP_RATIOS = { wide: 16 / 9, square: 1, portrait: 3 / 4 };
+const clampCrop = (value) => Math.min(1, Math.max(0, value));
+
+function photoCropRegion(width, height, ratio, zoom, horizontal, vertical) {
+  const cropWidth = Math.min(width, height * ratio) / zoom;
+  const cropHeight = cropWidth / ratio;
+  return { width: cropWidth, height: cropHeight, x: (width - cropWidth) * horizontal, y: (height - cropHeight) * vertical };
+}
+
+function drawPhotoCrop(canvas, image, crop, maxSize) {
+  const scale = Math.min(1, maxSize / Math.max(crop.width, crop.height));
+  canvas.width = Math.max(1, Math.round(crop.width * scale));
+  canvas.height = Math.max(1, Math.round(crop.height * scale));
+  const context = canvas.getContext("2d", { alpha: false });
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height);
+}
+
+function selectPhotoCrop(dialog, image, file, suggestedRatio) {
+  const ratio = document.getElementById("photo-crop-ratio");
+  const zoom = document.getElementById("photo-crop-zoom");
+  const preview = dialog.querySelector("canvas");
+  const error = document.getElementById("photo-crop-error");
+  const apply = document.getElementById("photo-crop-apply");
+  const original = document.getElementById("photo-crop-original");
+  const width = image.naturalWidth, height = image.naturalHeight;
+  let x = 0.5, y = 0.5, pointer, closed = false;
+  const region = () => photoCropRegion(width, height, PHOTO_CROP_RATIOS[ratio.value] || width / height, Number(zoom.value), x, y);
+  const redraw = () => drawPhotoCrop(preview, image, region(), 540);
+  const move = (horizontal, vertical) => {
+    x = clampCrop(x + horizontal);
+    y = clampCrop(y + vertical);
+    redraw();
+  };
+  const events = new AbortController();
+  const on = (target, name, handler) => target.addEventListener(name, handler, { signal: events.signal });
+
+  return new Promise((resolve) => {
+    const finish = (file) => {
+      if (closed) return;
+      closed = true;
+      events.abort();
+      if (dialog.open) dialog.close();
+      preview.width = preview.height = 1;
+      resolve(file);
+    };
+    ratio.value = suggestedRatio;
+    zoom.value = "1";
+    error.hidden = true;
+    apply.disabled = original.disabled = false;
+    on(ratio, "change", () => { x = y = 0.5; redraw(); });
+    on(zoom, "input", redraw);
+    on(preview, "pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      pointer = event;
+      preview.setPointerCapture(event.pointerId);
+    });
+    on(preview, "pointermove", (event) => {
+      if (pointer?.pointerId !== event.pointerId) return;
+      const crop = region(), frame = preview.getBoundingClientRect();
+      move((pointer.clientX - event.clientX) * crop.width / frame.width / Math.max(1, width - crop.width),
+        (pointer.clientY - event.clientY) * crop.height / frame.height / Math.max(1, height - crop.height));
+      pointer = event;
+    });
+    on(preview, "lostpointercapture", () => { pointer = null; });
+    on(preview, "keydown", (event) => {
+      const delta = { ArrowLeft: [-0.05, 0], ArrowRight: [0.05, 0], ArrowUp: [0, -0.05], ArrowDown: [0, 0.05] }[event.key];
+      if (delta) { event.preventDefault(); move(...delta); }
+    });
+    on(original, "click", () => finish(file));
+    on(document.getElementById("photo-crop-cancel"), "click", () => finish(null));
+    on(dialog, "cancel", (event) => { event.preventDefault(); finish(null); });
+    on(dialog, "close", () => { if (!dialog.open) finish(null); });
+    on(apply, "click", async () => {
+      apply.disabled = original.disabled = true;
+      error.hidden = true;
+      try {
+        const canvas = document.createElement("canvas");
+        drawPhotoCrop(canvas, image, region(), 1400);
+        const jpeg = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.94));
+        if (closed) return;
+        if (!jpeg) throw new Error("Кадр не сохранился. Попробуйте другой формат.");
+        finish(new File([jpeg], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" }));
+      } catch (err) {
+        if (closed) return;
+        error.textContent = problem(err);
+        error.hidden = false;
+        apply.disabled = original.disabled = false;
+      }
+    });
+    redraw();
+    dialog.showModal();
+  });
+}
+
+let photoCropBusy = false;
+async function photoFileForUpload(input, suggestedRatio = "original") {
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file || photoCropBusy) return null;
+  photoCropBusy = true;
+  const source = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = source;
+    await image.decode();
+    return await selectPhotoCrop(document.getElementById("photo-crop"), image, file, suggestedRatio);
+  } catch {
+    toast("Не удалось открыть фото. Выберите JPG, PNG или WebP.");
+    return null;
+  } finally {
+    URL.revokeObjectURL(source);
+    photoCropBusy = false;
+  }
+}
+
 async function uploadJpeg(path, image, scale, quality) {
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(image.width * scale));
@@ -1311,6 +1454,7 @@ function afterRender() {
 // Esc closes the open form.
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
+  if (document.getElementById("photo-crop")?.open) return;
   if (S.pastryAct.report) return closePastryAct();
   if (!(S.edit || S.promo || S.addon)) return;
   S.edit = S.promo = S.addon = null; render();
@@ -1373,8 +1517,9 @@ document.addEventListener("change", async (ev) => {
   if (ev.target.id === "intake-portion") { S.intake.portion = Number(ev.target.value); return; }
   if (!isAdmin()) return;
   if (ev.target.id === "pp-photo" && S.promoPost && !S.promoPost.busy) {
-    const post = S.promoPost, file = ev.target.files?.[0];
-    if (!file) return;
+    const post = S.promoPost;
+    const file = await photoFileForUpload(ev.target, "wide");
+    if (!file || !isAdmin() || S.promoPost !== post || post.busy) return;
     if (post.preview) URL.revokeObjectURL(post.preview);
     post.file = file;
     post.preview = URL.createObjectURL(file);
@@ -1383,7 +1528,14 @@ document.addEventListener("change", async (ev) => {
     return render();
   }
   const d = ev.target.dataset;
-  if (ev.target.id === "e-newphoto" && S.edit?.isNew) S.edit.newPhoto = ev.target.files?.[0] || null;
+  if (ev.target.id === "e-newphoto" && S.edit?.isNew) {
+    const edit = S.edit;
+    const file = await photoFileForUpload(ev.target);
+    if (!file || !isAdmin() || S.edit !== edit || edit.busy) return;
+    keepEditor();
+    edit.newPhoto = file;
+    return render();
+  }
   if (ev.target.id === "e-section") { keepEditor(); S.edit.section = ev.target.value; S.edit.category = "";
     if (S.edit.typed) S.edit.typed["e-category"] = "";
     if (S.edit.isNew) S.edit.unit = ev.target.value === "desserts" ? "pc" : "g"; render(); }
@@ -1399,7 +1551,9 @@ document.addEventListener("change", async (ev) => {
   }
   if (d.dayoff !== undefined) { for (const k of ["open", "close"]) document.getElementById(`h-${k}-${d.dayoff}`).disabled = ev.target.checked; }
   if (d.photo) {
-    const file = ev.target.files[0]; if (!file) return;
+    const edit = S.edit;
+    const file = await photoFileForUpload(ev.target);
+    if (!file || !isAdmin() || !edit || S.edit !== edit || edit.busy) return;
     keepEditor(); toast("Загружаем фото…");
     try { await uploadPhoto(d.photo, file); await loadAll(); toast("Фото обновлено"); } catch (e) { toast(problem(e)); }
     render();
