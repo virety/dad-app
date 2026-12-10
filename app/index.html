@@ -75,7 +75,7 @@
   .news-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .news-photo:not(img) { display: grid; place-items: center; }
   .news-card[data-promo-post] .news-image { background: var(--tint); }
-  .news-card[data-promo-post] .news-photo { object-fit: contain; }
+  .news-card[data-promo-post] .news-photo { object-fit: fill; }
   .news-card.without-promo-photo { justify-content: center; }
   .news-card.without-promo-photo .news-image { display: none; }
   .news-caption { display: flex; flex-direction: column; gap: 3px; min-width: 0;
@@ -183,22 +183,18 @@
   .sheet .hero { width: calc(100% - 24px); height: 320px; margin: calc(var(--safe-t) + 12px) auto 0;
     border-radius: 28px; object-fit: cover; display: block; background: var(--tint); }
   .hero-button { display: block; position: relative; width: calc(100% - 24px); max-width: 640px;
-    margin: calc(var(--safe-t) + 12px) auto 0; border-radius: 28px; touch-action: pan-y; }
-  .sheet .hero-button .hero { width: 100%; height: clamp(270px, 52svh, 520px); margin: 0; cursor: zoom-in; }
-  .hero-zoom { position: absolute; right: 12px; bottom: 12px; width: 44px; height: 44px; display: grid;
-    place-items: center; border-radius: 50%; color: var(--blue); background: var(--bg); font-size: 24px; font-weight: 600; }
+    margin: calc(var(--safe-t) + 12px) auto 0; border-radius: 28px; overflow: hidden; touch-action: pan-y; }
+  .sheet .hero-button .hero { width: 100%; height: clamp(270px, 52svh, 520px); margin: 0; cursor: pointer; }
   .photo-dialog { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
     position: fixed; inset: 0; z-index: 50; color: #fff; background: #121423; }
-  .photo-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .photo-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); padding-bottom: var(--safe-b); }
   .photo-dialog::backdrop { background: #121423; }
   .photo-dialog-header { display: flex; justify-content: flex-end; padding: calc(var(--safe-t) + 8px) 12px 6px; }
-  .photo-dialog-tools { display: flex; justify-content: center; gap: 12px; padding: 8px 12px calc(12px + var(--safe-b)); }
   .photo-dialog button { width: 44px; min-height: 44px; border: 1px solid rgba(255,255,255,.6); border-radius: 50%; font-size: 23px; }
-  .photo-dialog button:disabled { opacity: .4; }
   .photo-stage { position: relative; min-height: 0; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
   .photo-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
   .promo-sheet { overscroll-behavior: contain; }
-  .promo-sheet .hero { height: auto; max-height: min(65vh, 480px); object-fit: contain; background: var(--bg); }
+  .promo-sheet .hero { width: min(calc(100% - 24px), 640px, 116vh); height: auto; aspect-ratio: 16 / 9; object-fit: fill; }
   .promo-sheet.without-promo-photo .hero { display: none; }
   .promo-sheet.without-promo-photo .body { padding-top: calc(var(--safe-t) + 66px); }
   .promo-sheet .promo-description { font-size: 1rem; margin: 0; }
@@ -1125,22 +1121,18 @@ function closeItemDetail() {
 }
 
 let activePhotoViewer = null;
-function openPhotoViewer(trigger, record = true, openingPinch = null) {
+function openPhotoViewer(trigger, record = true) {
   if (activePhotoViewer) return;
   const dialog = document.createElement("dialog");
   const closeLabel = t("Закрыть фото", "Close photo", "关闭照片");
-  const zoomInLabel = t("Увеличить", "Zoom in", "放大");
-  const zoomOutLabel = t("Уменьшить", "Zoom out", "缩小");
   dialog.className = "photo-dialog";
   dialog.setAttribute("aria-label", t("Просмотр фото", "Photo viewer", "查看照片"));
   dialog.innerHTML = `<div class="photo-dialog-header"><button aria-label="${closeLabel}" autofocus>×</button></div>
-    <div class="photo-stage" tabindex="0"><img src="${esc(trigger.querySelector("img").src)}" alt="${esc(trigger.dataset.photoName)}"></div>
-    <div class="photo-dialog-tools"><button aria-label="${zoomOutLabel}">−</button><button aria-label="${zoomInLabel}">+</button></div>`;
+    <div class="photo-stage" tabindex="0"><img src="${esc(trigger.querySelector("img").src)}" alt="${esc(trigger.dataset.photoName)}"></div>`;
   document.body.appendChild(dialog);
   const image = dialog.querySelector("img"), stage = image.parentElement;
-  const [close, zoomOut, zoomIn] = dialog.querySelectorAll("button");
+  const close = dialog.querySelector("button");
   const points = new Map();
-  let stopOpeningPinch = null;
   let scale = 1, x = 0, y = 0;
   function draw() {
     const { clientWidth: width, clientHeight: height } = stage;
@@ -1150,8 +1142,6 @@ function openPhotoViewer(trigger, record = true, openingPinch = null) {
     x = Math.max(-xLimit, Math.min(xLimit, x));
     y = Math.max(-yLimit, Math.min(yLimit, y));
     image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-    zoomOut.disabled = scale <= 1;
-    zoomIn.disabled = scale >= 4;
   }
   function zoom(target, originX = 0, originY = 0, panX = 0, panY = 0) {
     const next = Math.max(1, Math.min(4, target));
@@ -1176,7 +1166,6 @@ function openPhotoViewer(trigger, record = true, openingPinch = null) {
   }
   activePhotoViewer = {
     dismiss() {
-      stopOpeningPinch?.();
       window.removeEventListener("resize", draw);
       dialog.remove();
       activePhotoViewer = null;
@@ -1186,8 +1175,6 @@ function openPhotoViewer(trigger, record = true, openingPinch = null) {
   const closeViewer = () => window.history.state?.dadPhoto ? window.history.back() : activePhotoViewer?.dismiss();
   close.addEventListener("click", closeViewer);
   dialog.addEventListener("cancel", event => { event.preventDefault(); closeViewer(); });
-  zoomOut.addEventListener("click", () => zoom(scale / 1.4));
-  zoomIn.addEventListener("click", () => zoom(scale * 1.4));
   stage.addEventListener("pointerdown", event => {
     if (points.size >= 2) return;
     points.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -1195,11 +1182,6 @@ function openPhotoViewer(trigger, record = true, openingPinch = null) {
   });
   stage.addEventListener("pointermove", movePointer);
   stage.addEventListener("lostpointercapture", event => points.delete(event.pointerId));
-  stage.addEventListener("wheel", event => {
-    event.preventDefault();
-    const rect = stage.getBoundingClientRect();
-    zoom(scale * Math.exp(-event.deltaY * .003), event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
-  }, { passive: false });
   stage.addEventListener("keydown", event => {
     if (event.key === "+" || event.key === "=") zoom(scale * 1.4);
     else if (event.key === "-") zoom(scale / 1.4);
@@ -1212,35 +1194,51 @@ function openPhotoViewer(trigger, record = true, openingPinch = null) {
   if (record) window.history.pushState({ ...window.history.state, dadItem: S.item.id, dadPhoto: true }, "");
   if (dialog.showModal) dialog.showModal();
   else dialog.open = true;
-  if (openingPinch) {
-    const [first, second] = openingPinch.touches;
-    const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
-    const follow = (event) => {
-      if (event.touches.length !== 2) return;
-      const [left, right] = event.touches;
-      event.preventDefault();
-      zoom(Math.hypot(left.clientX - right.clientX, left.clientY - right.clientY) / Math.max(1, distance));
-    };
-    stopOpeningPinch = () => {
-      document.removeEventListener("touchmove", follow);
-      document.removeEventListener("touchend", stopOpeningPinch);
-      document.removeEventListener("touchcancel", stopOpeningPinch);
-      stopOpeningPinch = null;
-    };
-    document.addEventListener("touchmove", follow, { passive: false });
-    document.addEventListener("touchend", stopOpeningPinch);
-    document.addEventListener("touchcancel", stopOpeningPinch);
-  }
   draw();
 }
 
-document.addEventListener("touchstart", event => {
-  const trigger = event.target.closest(".hero-button");
-  if (!activePhotoViewer && S.item && trigger && event.touches.length === 2) {
-    event.preventDefault();
-    openPhotoViewer(trigger, true, event);
-  }
+const photoScales = new WeakMap();
+let itemPinch = null;
+let pinchEndedAt = -Infinity;
+function fingerPair(touches, rect) {
+  const a = touches[0], b = touches[1];
+  return { distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+    x: (a.clientX + b.clientX - rect.width) / 2 - rect.left,
+    y: (a.clientY + b.clientY - rect.height) / 2 - rect.top };
+}
+$app.addEventListener("touchstart", event => {
+  const wrapper = event.target.closest("#item-photo");
+  if (!wrapper || activePhotoViewer || event.touches.length !== 2
+      || !Array.from(event.touches).every(touch => wrapper.contains(touch.target))) return;
+  const image = wrapper.querySelector("img");
+  const source = image.src;
+  const saved = photoScales.get(image);
+  const base = saved?.source === source ? saved : { scale: 1, x: 0, y: 0 };
+  itemPinch = { wrapper, image, source, base, start: fingerPair(event.touches, wrapper.getBoundingClientRect()) };
+  event.preventDefault();
 }, { passive: false });
+$app.addEventListener("touchmove", event => {
+  if (!itemPinch || event.touches.length !== 2) return;
+  const { wrapper, image, source, base, start } = itemPinch;
+  if (!wrapper.isConnected || image.src !== source || start.distance < 1) return;
+  event.preventDefault();
+  const rect = wrapper.getBoundingClientRect();
+  const point = fingerPair(event.touches, rect);
+  const scale = Math.min(4, Math.max(1, base.scale * point.distance / start.distance));
+  const ratio = scale / base.scale;
+  const xLimit = rect.width * (scale - 1) / 2, yLimit = rect.height * (scale - 1) / 2;
+  const x = Math.min(xLimit, Math.max(-xLimit, point.x + (base.x - start.x) * ratio));
+  const y = Math.min(yLimit, Math.max(-yLimit, point.y + (base.y - start.y) * ratio));
+  photoScales.set(image, { source, scale, x, y });
+  image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+}, { passive: false });
+$app.addEventListener("touchend", finishItemPinch);
+$app.addEventListener("touchcancel", finishItemPinch);
+function finishItemPinch() {
+  if (!itemPinch) return;
+  itemPinch = null;
+  pinchEndedAt = performance.now();
+}
 
 window.addEventListener("popstate", event => {
   const id = event.state?.dadItem;
@@ -1535,8 +1533,8 @@ function renderItem() {
   const fp = st.flavor && item.id + ":" + st.flavor, photo = photoUrl(fp && S.photos[fp] ? fp : item.id);
   return `<div class="sheet${inCart ? " has-cart-summary" : ""}" id="sheet"><button class="close" data-act="close" aria-label="${t("Назад", "Back")}">←</button>
     ${photo ? `<button class="hero-button" id="item-photo" data-act="item-photo" data-photo-name="${esc(L(item.name))}"
-      aria-haspopup="dialog" aria-label="${t("Увеличить фото", "Enlarge photo", "放大照片")}"><img class="hero" src="${esc(photo)}" alt="">
-      <span class="hero-zoom" aria-hidden="true">＋</span></button>` : `<div class="hero" style="display:grid;place-items:center;font-size:32px">DAD</div>`}
+      aria-haspopup="dialog" aria-label="${t("Открыть фото", "Open photo", "打开照片")}"><img class="hero" src="${esc(photo)}" alt=""></button>`
+      : `<div class="hero" style="display:grid;place-items:center;font-size:32px">DAD</div>`}
     <div class="body stack">
       <div><h3 class="item-copy item-title">${productText(L(item.name).replace(/(^|\s)([авиксоу]) +(?=[\p{L}\p{N}])/giu, "$1$2\u00A0"))}</h3>${S.lang === "ru" ? `<div class="muted item-copy item-subtitle">${productText(item.name.en)}</div>` : ""}
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
@@ -2330,7 +2328,7 @@ document.addEventListener("click", async (e) => {
     case "clear": S.query = ""; render(); break;
     case "hint": store.set("hintClosed", true); render(); break;
     case "close": closeItemDetail(); break;
-    case "item-photo": if (S.item) openPhotoViewer(b); break;
+    case "item-photo": if (S.item && performance.now() - pinchEndedAt > 350) openPhotoViewer(b); break;
     case "syrup-open":
       if (!S.item || !BUMBLE_SYRUPS.has(S.item.id)) break;
       S.extras = { step: "syrup", q: "" }; render();
