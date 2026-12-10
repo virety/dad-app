@@ -1724,7 +1724,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 227,
+                    "protein": 3.76,
+                    "fat": 18.64,
+                    "carbs": 11.12
+                  },
+                  "per100": {
+                    "kcal": 283,
+                    "protein": 4.7,
+                    "fat": 23.3,
+                    "carbs": 13.9
+                  }
                 },
                 {
                   "amount": 6,
@@ -1734,7 +1746,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 302,
+                    "protein": 5.0133,
+                    "fat": 24.8533,
+                    "carbs": 14.8267
+                  },
+                  "per100": {
+                    "kcal": 283,
+                    "protein": 4.7,
+                    "fat": 23.3,
+                    "carbs": 13.9
+                  }
                 },
                 {
                   "amount": 4,
@@ -1744,7 +1768,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 453,
+                    "protein": 7.52,
+                    "fat": 37.28,
+                    "carbs": 22.24
+                  },
+                  "per100": {
+                    "kcal": 283,
+                    "protein": 4.7,
+                    "fat": 23.3,
+                    "carbs": 13.9
+                  }
                 },
                 {
                   "amount": 1,
@@ -1754,7 +1790,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 1813,
+                    "protein": 30.08,
+                    "fat": 149.12,
+                    "carbs": 88.96
+                  },
+                  "per100": {
+                    "kcal": 283,
+                    "protein": 4.7,
+                    "fat": 23.3,
+                    "carbs": 13.9
+                  }
                 }
               ],
               "ingredients": {
@@ -1785,7 +1833,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 277,
+                    "protein": 4.1125,
+                    "fat": 20.3875,
+                    "carbs": 19.2719
+                  },
+                  "per100": {
+                    "kcal": 316,
+                    "protein": 4.7,
+                    "fat": 23.3,
+                    "carbs": 22.025
+                  }
                 },
                 {
                   "amount": 6,
@@ -1795,7 +1855,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 369,
+                    "protein": 5.4833,
+                    "fat": 27.1833,
+                    "carbs": 25.6958
+                  },
+                  "per100": {
+                    "kcal": 316,
+                    "protein": 4.7,
+                    "fat": 23.3,
+                    "carbs": 22.025
+                  }
                 },
                 {
                   "amount": 4,
@@ -1805,7 +1877,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 553,
+                    "protein": 8.225,
+                    "fat": 40.775,
+                    "carbs": 38.5438
+                  },
+                  "per100": {
+                    "kcal": 316,
+                    "protein": 4.7,
+                    "fat": 23.3,
+                    "carbs": 22.025
+                  }
                 },
                 {
                   "amount": 1,
@@ -1815,7 +1899,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 2213,
+                    "protein": 32.9,
+                    "fat": 163.1,
+                    "carbs": 154.175
+                  },
+                  "per100": {
+                    "kcal": 316,
+                    "protein": 4.7,
+                    "fat": 23.3,
+                    "carbs": 22.025
+                  }
                 }
               ],
               "ingredients": {
@@ -1846,7 +1942,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 202,
+                    "protein": 3.85,
+                    "fat": 18.4875,
+                    "carbs": 3.425
+                  },
+                  "per100": {
+                    "kcal": 202,
+                    "protein": 3.85,
+                    "fat": 18.4875,
+                    "carbs": 3.425
+                  }
                 },
                 {
                   "amount": 6,
@@ -1856,7 +1964,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 269,
+                    "protein": 5.1333,
+                    "fat": 24.65,
+                    "carbs": 4.5667
+                  },
+                  "per100": {
+                    "kcal": 202,
+                    "protein": 3.85,
+                    "fat": 18.4875,
+                    "carbs": 3.425
+                  }
                 },
                 {
                   "amount": 4,
@@ -1866,7 +1986,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 404,
+                    "protein": 7.7,
+                    "fat": 36.975,
+                    "carbs": 6.85
+                  },
+                  "per100": {
+                    "kcal": 202,
+                    "protein": 3.85,
+                    "fat": 18.4875,
+                    "carbs": 3.425
+                  }
                 },
                 {
                   "amount": 1,
@@ -1876,7 +2008,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 1617,
+                    "protein": 30.8,
+                    "fat": 147.9,
+                    "carbs": 27.4
+                  },
+                  "per100": {
+                    "kcal": 202,
+                    "protein": 3.85,
+                    "fat": 18.4875,
+                    "carbs": 3.425
+                  }
                 }
               ],
               "ingredients": {
@@ -1908,7 +2052,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 262,
+                    "protein": 4.95,
+                    "fat": 21.5,
+                    "carbs": 12.35
+                  },
+                  "per100": {
+                    "kcal": 327,
+                    "protein": 6.1875,
+                    "fat": 26.875,
+                    "carbs": 15.4375
+                  }
                 },
                 {
                   "amount": 6,
@@ -1919,7 +2075,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 349,
+                    "protein": 6.6,
+                    "fat": 28.6667,
+                    "carbs": 16.4667
+                  },
+                  "per100": {
+                    "kcal": 327,
+                    "protein": 6.1875,
+                    "fat": 26.875,
+                    "carbs": 15.4375
+                  }
                 },
                 {
                   "amount": 4,
@@ -1930,7 +2098,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 523,
+                    "protein": 9.9,
+                    "fat": 43.0,
+                    "carbs": 24.7
+                  },
+                  "per100": {
+                    "kcal": 327,
+                    "protein": 6.1875,
+                    "fat": 26.875,
+                    "carbs": 15.4375
+                  }
                 },
                 {
                   "amount": 1,
@@ -1941,7 +2121,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 2093,
+                    "protein": 39.6,
+                    "fat": 172.0,
+                    "carbs": 98.8
+                  },
+                  "per100": {
+                    "kcal": 327,
+                    "protein": 6.1875,
+                    "fat": 26.875,
+                    "carbs": 15.4375
+                  }
                 }
               ],
               "ingredients": {
@@ -1971,7 +2163,19 @@
                     "milk",
                     "eggs"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 144,
+                    "protein": 10.575,
+                    "fat": 4.2125,
+                    "carbs": 9.075
+                  },
+                  "per100": {
+                    "kcal": 192,
+                    "protein": 14.1,
+                    "fat": 5.6167,
+                    "carbs": 12.1
+                  }
                 },
                 {
                   "amount": 6,
@@ -1980,7 +2184,19 @@
                     "milk",
                     "eggs"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 192,
+                    "protein": 14.1,
+                    "fat": 5.6167,
+                    "carbs": 12.1
+                  },
+                  "per100": {
+                    "kcal": 192,
+                    "protein": 14.1,
+                    "fat": 5.6167,
+                    "carbs": 12.1
+                  }
                 },
                 {
                   "amount": 4,
@@ -1989,7 +2205,19 @@
                     "milk",
                     "eggs"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 288,
+                    "protein": 21.15,
+                    "fat": 8.425,
+                    "carbs": 18.15
+                  },
+                  "per100": {
+                    "kcal": 192,
+                    "protein": 14.1,
+                    "fat": 5.6167,
+                    "carbs": 12.1
+                  }
                 },
                 {
                   "amount": 1,
@@ -1998,7 +2226,19 @@
                     "milk",
                     "eggs"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 1153,
+                    "protein": 84.6,
+                    "fat": 33.7,
+                    "carbs": 72.6
+                  },
+                  "per100": {
+                    "kcal": 192,
+                    "protein": 14.1,
+                    "fat": 5.6167,
+                    "carbs": 12.1
+                  }
                 }
               ],
               "ingredients": {
@@ -2040,7 +2280,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 365,
+                    "protein": 30.295,
+                    "fat": 5.395,
+                    "carbs": 23.5725
+                  },
+                  "per100": {
+                    "kcal": 292,
+                    "protein": 24.236,
+                    "fat": 4.316,
+                    "carbs": 18.858
+                  }
                 },
                 {
                   "amount": 6,
@@ -2050,7 +2302,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 486,
+                    "protein": 40.3933,
+                    "fat": 7.1933,
+                    "carbs": 31.43
+                  },
+                  "per100": {
+                    "kcal": 292,
+                    "protein": 24.236,
+                    "fat": 4.316,
+                    "carbs": 18.858
+                  }
                 },
                 {
                   "amount": 4,
@@ -2060,7 +2324,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 729,
+                    "protein": 60.59,
+                    "fat": 10.79,
+                    "carbs": 47.145
+                  },
+                  "per100": {
+                    "kcal": 292,
+                    "protein": 24.236,
+                    "fat": 4.316,
+                    "carbs": 18.858
+                  }
                 },
                 {
                   "amount": 1,
@@ -2070,7 +2346,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 2916,
+                    "protein": 242.36,
+                    "fat": 43.16,
+                    "carbs": 188.58
+                  },
+                  "per100": {
+                    "kcal": 292,
+                    "protein": 24.236,
+                    "fat": 4.316,
+                    "carbs": 18.858
+                  }
                 }
               ],
               "ingredients": {
@@ -2101,7 +2389,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 372,
+                    "protein": 5.7625,
+                    "fat": 33.25,
+                    "carbs": 2.5725
+                  },
+                  "per100": {
+                    "kcal": 298,
+                    "protein": 4.61,
+                    "fat": 26.6,
+                    "carbs": 2.058
+                  }
                 },
                 {
                   "amount": 6,
@@ -2111,7 +2411,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 496,
+                    "protein": 7.6833,
+                    "fat": 44.3333,
+                    "carbs": 3.43
+                  },
+                  "per100": {
+                    "kcal": 298,
+                    "protein": 4.61,
+                    "fat": 26.6,
+                    "carbs": 2.058
+                  }
                 },
                 {
                   "amount": 4,
@@ -2121,7 +2433,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 744,
+                    "protein": 11.525,
+                    "fat": 66.5,
+                    "carbs": 5.145
+                  },
+                  "per100": {
+                    "kcal": 298,
+                    "protein": 4.61,
+                    "fat": 26.6,
+                    "carbs": 2.058
+                  }
                 },
                 {
                   "amount": 1,
@@ -2131,7 +2455,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 2976,
+                    "protein": 46.1,
+                    "fat": 266.0,
+                    "carbs": 20.58
+                  },
+                  "per100": {
+                    "kcal": 298,
+                    "protein": 4.61,
+                    "fat": 26.6,
+                    "carbs": 2.058
+                  }
                 }
               ]
             },
@@ -2158,7 +2494,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 379,
+                    "protein": 5.565,
+                    "fat": 33.8275,
+                    "carbs": 12.3886
+                  },
+                  "per100": {
+                    "kcal": 303,
+                    "protein": 4.452,
+                    "fat": 27.062,
+                    "carbs": 9.9109
+                  }
                 },
                 {
                   "amount": 6,
@@ -2169,7 +2517,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 505,
+                    "protein": 7.42,
+                    "fat": 45.1033,
+                    "carbs": 16.5182
+                  },
+                  "per100": {
+                    "kcal": 303,
+                    "protein": 4.452,
+                    "fat": 27.062,
+                    "carbs": 9.9109
+                  }
                 },
                 {
                   "amount": 4,
@@ -2180,7 +2540,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 757,
+                    "protein": 11.13,
+                    "fat": 67.655,
+                    "carbs": 24.7773
+                  },
+                  "per100": {
+                    "kcal": 303,
+                    "protein": 4.452,
+                    "fat": 27.062,
+                    "carbs": 9.9109
+                  }
                 },
                 {
                   "amount": 1,
@@ -2191,7 +2563,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 3030,
+                    "protein": 44.52,
+                    "fat": 270.62,
+                    "carbs": 99.109
+                  },
+                  "per100": {
+                    "kcal": 303,
+                    "protein": 4.452,
+                    "fat": 27.062,
+                    "carbs": 9.9109
+                  }
                 }
               ],
               "ingredients": {
@@ -2222,7 +2606,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 405,
+                    "protein": 34.12,
+                    "fat": 17.895,
+                    "carbs": 28.385
+                  },
+                  "per100": {
+                    "kcal": 324,
+                    "protein": 27.296,
+                    "fat": 14.316,
+                    "carbs": 22.708
+                  }
                 },
                 {
                   "amount": 6,
@@ -2232,7 +2628,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 540,
+                    "protein": 45.4933,
+                    "fat": 23.86,
+                    "carbs": 37.8467
+                  },
+                  "per100": {
+                    "kcal": 324,
+                    "protein": 27.296,
+                    "fat": 14.316,
+                    "carbs": 22.708
+                  }
                 },
                 {
                   "amount": 4,
@@ -2242,7 +2650,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 810,
+                    "protein": 68.24,
+                    "fat": 35.79,
+                    "carbs": 56.77
+                  },
+                  "per100": {
+                    "kcal": 324,
+                    "protein": 27.296,
+                    "fat": 14.316,
+                    "carbs": 22.708
+                  }
                 },
                 {
                   "amount": 1,
@@ -2252,7 +2672,19 @@
                     "eggs",
                     "gluten"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 3240,
+                    "protein": 272.96,
+                    "fat": 143.16,
+                    "carbs": 227.08
+                  },
+                  "per100": {
+                    "kcal": 324,
+                    "protein": 27.296,
+                    "fat": 14.316,
+                    "carbs": 22.708
+                  }
                 }
               ]
             },
@@ -2280,7 +2712,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 474,
+                    "protein": 6.0,
+                    "fat": 29.0,
+                    "carbs": 46.125
+                  },
+                  "per100": {
+                    "kcal": 379,
+                    "protein": 4.8,
+                    "fat": 23.2,
+                    "carbs": 36.9
+                  }
                 },
                 {
                   "amount": 6,
@@ -2292,7 +2736,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 632,
+                    "protein": 8.0,
+                    "fat": 38.6667,
+                    "carbs": 61.5
+                  },
+                  "per100": {
+                    "kcal": 379,
+                    "protein": 4.8,
+                    "fat": 23.2,
+                    "carbs": 36.9
+                  }
                 },
                 {
                   "amount": 4,
@@ -2304,7 +2760,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 948,
+                    "protein": 12.0,
+                    "fat": 58.0,
+                    "carbs": 92.25
+                  },
+                  "per100": {
+                    "kcal": 379,
+                    "protein": 4.8,
+                    "fat": 23.2,
+                    "carbs": 36.9
+                  }
                 },
                 {
                   "amount": 1,
@@ -2316,7 +2784,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 3793,
+                    "protein": 48.0,
+                    "fat": 232.0,
+                    "carbs": 369.0
+                  },
+                  "per100": {
+                    "kcal": 379,
+                    "protein": 4.8,
+                    "fat": 23.2,
+                    "carbs": 36.9
+                  }
                 }
               ]
             }
@@ -2826,7 +3306,13 @@
                     "eggs",
                     "milk"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 243,
+                    "protein": 3.6,
+                    "fat": 15.0,
+                    "carbs": 23.4
+                  }
                 }
               ],
               "ingredients": {
@@ -2857,7 +3343,19 @@
                     "eggs",
                     "milk"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 102,
+                    "protein": 1.2418,
+                    "fat": 5.4603,
+                    "carbs": 12.0439
+                  },
+                  "per100": {
+                    "kcal": 355,
+                    "protein": 4.3194,
+                    "fat": 18.9925,
+                    "carbs": 41.8917
+                  }
                 },
                 {
                   "amount": 1,
@@ -2867,7 +3365,19 @@
                     "eggs",
                     "milk"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 817,
+                    "protein": 9.9346,
+                    "fat": 43.6827,
+                    "carbs": 96.351
+                  },
+                  "per100": {
+                    "kcal": 355,
+                    "protein": 4.3194,
+                    "fat": 18.9925,
+                    "carbs": 41.8917
+                  }
                 }
               ]
             },
