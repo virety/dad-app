@@ -398,7 +398,7 @@ const freshPromoCache = Array.isArray(savedPromoPosts?.posts) && Math.abs(Date.n
 const S = {
   lang: LANGUAGES.includes(savedLanguage) ? savedLanguage : "en",
   tab: "menu", section: "kitchen", query: "", freshItems: [], promoPosts: freshPromoCache ? savedPromoPosts.posts : [], promoPostId: null,
-  bundled: null, menu: null, custom: [], prices: {}, stop: new Set(store.get("stop", [])), photos: store.get("photos", null) || {}, photosReady: store.get("photos", null) != null, paused: false, hours: store.get("hours", null), addons: store.get("addons", []), promos: store.get("promos", []), milkExtra: store.get("milkExtra", {}), stock: {}, extras: null,
+  bundled: null, menu: null, custom: [], prices: {}, stop: new Set(store.get("stop", [])), photos: store.get("photos", {}), paused: false, hours: store.get("hours", null), addons: store.get("addons", []), promos: store.get("promos", []), milkExtra: store.get("milkExtra", {}), stock: {}, extras: null,
   cart: Array.isArray(savedCart) ? savedCart.filter(line => typeof line?.id === "string").map(({ item_comment, ...line }) => line) : [],
   session: store.get("session", null), myRef: store.get("myRef", null),
   myOrder: null, history: [], item: null, pay: null,
@@ -571,24 +571,92 @@ async function api(path, { method = "GET", body, token, prefer, signal } = {}) {
   }
   return text ? JSON.parse(text) : null;
 }
-const rpc = (name, args, token) => api("/rest/v1/rpc/" + name, { method: "POST", body: args, token });
+const rpc = (name, args, token, signal) => api("/rest/v1/rpc/" + name, { method: "POST", body: args, token, signal });
 
-function saveSession(s) {
-  S.session = s; store.set("session", s);
+const REQUEST_TIMEOUT = 8000;
+async function boundedRequest(request) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+  try { return await request(controller.signal); }
+  finally { clearTimeout(timer); }
 }
+const authUnavailable = (error) => error.name === "AbortError" || error instanceof TypeError
+  || error.status === 408 || error.status === 429 || error.status >= 500;
+const rejectedRefresh = (error) => (error.status === 400 || error.status === 401)
+  && /refresh_token_not_found|session_not_found|session_expired|invalid_grant/i.test(error.message);
+const staffRoles = new Set(["admin", "manager", "staff", "pastry"]);
+let authGeneration = 0, refreshFlight = null;
+function saveSession(session, { rotated = false, persist = true } = {}) {
+  if (!rotated) {
+    authGeneration++;
+    S.role = null;
+    S.history = [];
+    S.checkout.busy = false;
+    S.checkout.sbpEarlyAccess = false;
+    setRef(null);
+  }
+  S.session = session;
+  if (persist) store.set("session", session);
+}
+
 function parseSession(r) {
   return { access: r.access_token, refresh: r.refresh_token, expires: Date.now() + r.expires_in * 1000,
     email: r.user?.email, id: r.user?.id, name: r.user?.user_metadata?.name || "" };
 }
+
 async function token() {
   const s = S.session;
   if (!s) return null;
   if (s.expires > Date.now() + 60e3) return s.access;
+  const generation = authGeneration;
+  if (refreshFlight?.generation === generation) return refreshFlight.promise;
+  const refresh = async () => {
+    if (generation !== authGeneration) return null;
+    const saved = store.get("session", null);
+    if (saved?.id === s.id && saved.refresh !== s.refresh) {
+      saveSession(saved, { rotated: true, persist: false });
+      if (saved.expires > Date.now() + 60e3) return saved.access;
+    }
+    const current = S.session;
+    try {
+      const data = await boundedRequest(signal => api("/auth/v1/token?grant_type=refresh_token",
+        { method: "POST", body: { refresh_token: current.refresh }, signal }));
+      if (generation !== authGeneration) return null;
+      const next = parseSession(data);
+      if (!next.access || !next.refresh || next.id !== current.id) return null;
+      saveSession({ ...next, name: next.name || current.name }, { rotated: true });
+      return next.access;
+    } catch (error) {
+      if (generation !== authGeneration) return null;
+      // Another tab may have completed the rotation first, especially without Web Locks.
+      const latest = store.get("session", null);
+      if (latest?.id === current.id && latest.refresh !== current.refresh) {
+        saveSession(latest, { rotated: true, persist: false });
+        return latest.expires > Date.now() ? latest.access : null;
+      }
+      if (rejectedRefresh(error)) { saveSession(null); render(); return null; }
+      return current.expires > Date.now() ? current.access : null;
+    }
+  };
+  const lockedRefresh = navigator.locks?.request("dad-session-refresh", refresh);
+  const promise = (lockedRefresh ? lockedRefresh.catch(refresh) : refresh()).finally(() => {
+    if (refreshFlight?.generation === generation) refreshFlight = null;
+  });
+  refreshFlight = { generation, promise };
+  return promise;
+}
+
+async function checkStaffRole(redirect = false) {
+  const generation = authGeneration;
   try {
-    const r = await api("/auth/v1/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: s.refresh } });
-    saveSession({ ...parseSession(r), name: parseSession(r).name || s.name });
-    return S.session.access;
-  } catch { saveSession(null); return null; }
+    const access = await token();
+    if (!access || generation !== authGeneration) return;
+    const rows = await boundedRequest(signal => api("/rest/v1/staff?select=role", { token: access, signal }));
+    if (generation !== authGeneration) return;
+    S.role = staffRoles.has(rows[0]?.role) ? rows[0].role : null;
+    if (S.role && redirect) { store.set("adminTab", null); location.href = "admin.html"; return; }
+    if (S.tab === "account") render();
+  } catch {}
 }
 
 // ── Menu ────────────────────────────────────────────────────────────────────
@@ -674,15 +742,27 @@ function available(id, flavor, variant) {
 }
 const itemAvailable = (item) => offeredVariants(item).some(v => item.flavors?.length
   ? item.flavors.some(f => available(item.id, f.id, v)) : available(item.id, null, v));
-// The owner's photos are remembered from the last visit; until the server's list is known the first time, an item
-// shows no photo rather than the temporary one bundled with the site (it flashed before the owner's).
-const photoUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/${S.photos[id]}` : (S.photosReady && PHOTOS.has(id) ? `photos/${id}.jpg` : null);
+const photoUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/${S.photos[id]}` : (PHOTOS.has(id) ? `photos/${id}.jpg` : null);
 // The small copy for lists (about 20 KB instead of 200): "t/<path>" next to the photo; older uploads fall back to the big one.
-const thumbUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/t/${S.photos[id]}` : (S.photosReady && PHOTOS.has(id) ? `photos/t/${id}.jpg` : null);
+const thumbUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/t/${S.photos[id]}` : (PHOTOS.has(id) ? `photos/t/${id}.jpg` : null);
 const promoPhotoUrl = (path) => /^promo-posts\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(path)
   ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/${path}` : null;
-let PHOTOS = new Set();
+const PHOTOS = new Set(store.get("bundledPhotos", []));
 let PHOTO_CREDITS = {};
+
+let photoRequest;
+function loadPhotos() {
+  if (photoRequest) return photoRequest;
+  photoRequest = boundedRequest(signal => api("/rest/v1/photos?select=item_id,path", { signal })).then(rows => {
+    if (!Array.isArray(rows)) return;
+    const photos = Object.fromEntries(rows.map(row => [row.item_id, row.path]));
+    const changed = JSON.stringify(photos) !== JSON.stringify(S.photos);
+    S.photos = photos;
+    store.set("photos", photos);
+    if (changed && S.bundled) render();
+  }).catch(() => {}).finally(() => { photoRequest = null; });
+  return photoRequest;
+}
 
 let promoRequest;
 function loadPromoPosts() {
@@ -708,15 +788,15 @@ function loadPromoPosts() {
 }
 
 async function loadServer() {
-  const [custom, prices, stop, photos, settings, addons, promos, stock] = await Promise.all([
-    api("/rest/v1/menu_items?select=*&order=created_at.asc").catch(() => null),
-    api("/rest/v1/prices?select=item_id,amount,price").catch(() => null),
-    api("/rest/v1/stoplist?select=item_id").catch(() => null),
-    api("/rest/v1/photos?select=item_id,path").catch(() => null),
-    api("/rest/v1/settings?select=key,value&key=in.(orders_paused,phone_check,telegram_bot,hours,milk_extra)").catch(() => null),
-    api("/rest/v1/addons?select=*&order=kind.asc,name.asc").catch(() => null),
-    api("/rest/v1/promos?select=*&order=created_at.asc").catch(() => null),
-    api("/rest/v1/stock?select=item_id,cut,left_units").catch(() => null),
+  const load = (path) => boundedRequest(signal => api(path, { signal })).catch(() => null);
+  const [custom, prices, stop, settings, addons, promos, stock] = await Promise.all([
+    load("/rest/v1/menu_items?select=*&order=created_at.asc"),
+    load("/rest/v1/prices?select=item_id,amount,price"),
+    load("/rest/v1/stoplist?select=item_id"),
+    load("/rest/v1/settings?select=key,value&key=in.(orders_paused,phone_check,telegram_bot,hours,milk_extra)"),
+    load("/rest/v1/addons?select=*&order=kind.asc,name.asc"),
+    load("/rest/v1/promos?select=*&order=created_at.asc"),
+    load("/rest/v1/stock?select=item_id,cut,left_units"),
   ]);
   if (promos) { S.promos = promos; store.set("promos", promos); }
   if (stock) S.stock = Object.fromEntries(stock.map(r => [r.item_id, r]));
@@ -724,7 +804,6 @@ async function loadServer() {
   if (addons) { S.addons = addons; store.set("addons", addons); }
   if (prices) { S.prices = {}; for (const p of prices) (S.prices[p.item_id] ||= {})[p.amount] = p.price; }
   if (stop) { S.stop = new Set(stop.map(r => r.item_id)); store.set("stop", [...S.stop]); }
-  if (photos) { S.photos = Object.fromEntries(photos.map(r => [r.item_id, r.path])); S.photosReady = true; store.set("photos", S.photos); }
   if (settings) {
     const v = Object.fromEntries(settings.map(r => [r.key, r.value]));
     S.paused = v.orders_paused === true;
@@ -1023,26 +1102,46 @@ function setRef(ref) {
   if (S.myRef?.id !== ref?.id) { S.myOrder = null; S.pay = null; }
   S.myRef = ref; store.set("myRef", ref);
 }
-async function refreshMyOrders() {
-  const tk = await token();
-  if (!tk || !S.session?.id) return;
-  try {
-    S.history = await api(`/rest/v1/orders?select=*&user_id=eq.${S.session.id}&order=created_at.desc&limit=30`, { token: tk });
+let orderHistoryFlight, orderStatusFlight;
+function refreshMyOrders() {
+  const id = S.session?.id, generation = authGeneration;
+  if (!id) return Promise.resolve();
+  if (orderHistoryFlight?.generation === generation) return orderHistoryFlight.promise;
+  const load = async () => {
+    const tk = await token();
+    if (!tk || generation !== authGeneration) return;
+    const rows = await boundedRequest(signal => api(`/rest/v1/orders?select=*&user_id=eq.${encodeURIComponent(id)}&order=created_at.desc&limit=30`,
+      { token: tk, signal }));
+    if (!Array.isArray(rows) || generation !== authGeneration) return;
+    S.history = rows;
     // The current order: a delivery waiting for payment first, then the newest open one (also from another device).
     if (!S.myRef || (S.myOrder && !isCurrent(S.myOrder))) {
       const next = S.history.find(deliveryDue) || S.history.find(o => !FINISHED.includes(o.status) && isCurrent(o));
       if (next) { setRef({ id: next.id, token: next.token }); S.myOrder = next; } else if (S.myRef) { setRef(null); S.myOrder = null; }
     }
-  } catch {}
+  };
+  const promise = load().catch(() => {}).finally(() => {
+    if (orderHistoryFlight?.promise === promise) orderHistoryFlight = null;
+  });
+  orderHistoryFlight = { generation, promise };
+  return promise;
 }
 async function refreshMyOrder() {
   if (!S.myRef) await refreshMyOrders();
-  if (!S.myRef) return;
-  try {
-    const rows = await rpc("order_status", { p_id: S.myRef.id, p_token: S.myRef.token });
+  const ref = S.myRef, generation = authGeneration;
+  if (!ref) return;
+  if (orderStatusFlight?.ref === ref && orderStatusFlight.generation === generation) return orderStatusFlight.promise;
+  const load = async () => {
+    const rows = await boundedRequest(signal => rpc("order_status", { p_id: ref.id, p_token: ref.token }, undefined, signal));
+    if (!Array.isArray(rows) || S.myRef !== ref || generation !== authGeneration) return;
     if (rows[0] && isCurrent(rows[0])) S.myOrder = rows[0];
     else { setRef(null); S.myOrder = null; await refreshMyOrders(); }
-  } catch {}
+  };
+  const promise = load().catch(() => {}).finally(() => {
+    if (orderStatusFlight?.promise === promise) orderStatusFlight = null;
+  });
+  orderStatusFlight = { ref, generation, promise };
+  return promise;
 }
 const deliveryDue = (o) => !!o?.delivery_address && o.delivery_fee > 0 && !o.delivery_paid && !o.delivery_paid_claimed
   && !["unpaid", "cancelled", "rejected", "no_show"].includes(o.status);
@@ -1070,9 +1169,11 @@ function statusText(o) {
 async function guestAction(action, items) {
   const ref = S.myRef;
   if (!ref) return;
+  const generation = authGeneration;
   const authenticated = S.myOrder?.pilot_checkout;
   const auth = authenticated ? await token() : undefined;
-  if (authenticated && !auth) throw Object.assign(new Error(), { code: "login_required" });
+  if (generation !== authGeneration) return;
+  if (authenticated && !auth) throw Object.assign(new Error(), { code: S.session ? "auth_unavailable" : "login_required" });
   await rpc("guest_update", { p_id: ref.id, p_token: ref.token, p_action: action, ...(items ? { p_items: items } : {}) }, auth);
   await refreshMyOrder();
 }
@@ -1259,15 +1360,19 @@ function onNewsPhoto(event) {
   const image = event.target;
   if (!(image instanceof HTMLImageElement)) return;
   if (image.hasAttribute("data-promo-photo")) syncPromoPhoto(image);
-  else if (event.type === "error" && image.dataset.newsPhoto) {
-    const sources = JSON.parse(image.dataset.newsPhoto);
+  else if (event.type === "error" && (image.dataset.newsPhoto || image.dataset.menuPhoto)) {
+    const sources = JSON.parse(image.dataset.newsPhoto || image.dataset.menuPhoto);
     const next = sources[sources.indexOf(image.getAttribute("src")) + 1];
-    if (next) image.src = next;
+    if (next) {
+      image.removeAttribute("srcset");
+      image.src = next;
+    }
     else {
       const placeholder = document.createElement("div");
-      placeholder.className = "news-photo";
+      placeholder.className = image.className;
       placeholder.textContent = "DAD";
-      image.replaceWith(placeholder);
+      if (image.classList.contains("hero")) image.closest(".hero-button")?.replaceWith(placeholder);
+      else image.replaceWith(placeholder);
     }
   }
 }
@@ -1289,13 +1394,16 @@ function tabs() {
 }
 function thumb(id, cls = "thumb", card = false) {
   const u = thumbUrl(id);
+  const full = photoUrl(id);
+  const sources = [...new Set([u, full, ...(PHOTOS.has(id) ? [`photos/t/${id}.jpg`, `photos/${id}.jpg`] : [])].filter(Boolean))];
   // Menu cards on a big screen take the full photo; the small copy is for the phone list.
-  const set = card ? ` srcset="${esc(u)} 320w, ${esc(photoUrl(id))} 1200w" sizes="(min-width: 700px) 300px, 106px"` : "";
-  return u ? `<img class="${cls}" src="${esc(u)}"${set} data-full="${esc(photoUrl(id))}" onerror="if(this.dataset.full&&this.src!==this.dataset.full){this.removeAttribute('srcset');this.src=this.dataset.full}else{this.style.visibility='hidden'}" alt="" loading="lazy" decoding="async">` : `<div class="${cls}">DAD</div>`;
+  const set = card ? ` srcset="${esc(u)} 320w, ${esc(full)} 1200w" sizes="(min-width: 700px) 300px, 106px"` : "";
+  return u ? `<img class="${cls}" src="${esc(u)}"${set} data-menu-photo="${esc(JSON.stringify(sources))}" alt="" loading="lazy" decoding="async">` : `<div class="${cls}">DAD</div>`;
 }
 function newsThumb(id) {
   const override = id + ":news";
-  const sources = [...new Set([photoUrl(override), thumbUrl(override), photoUrl(id), thumbUrl(id)].filter(Boolean))];
+  const bundled = PHOTOS.has(id) ? [`photos/${id}.jpg`, `photos/t/${id}.jpg`] : [];
+  const sources = [...new Set([photoUrl(override), thumbUrl(override), photoUrl(id), thumbUrl(id), ...bundled].filter(Boolean))];
   if (!sources.length) return '<div class="news-photo">DAD</div>';
   return `<img class="news-photo" src="${esc(sources[0])}" data-news-photo="${esc(JSON.stringify(sources))}" alt="" loading="lazy" decoding="async">`;
 }
@@ -1531,9 +1639,11 @@ function renderItem() {
   const al = (list) => list.map(a => ALLERGENS[a][S.lang === "ru" ? 0 : 1].toLowerCase()).join(", ");
   // Each flavor can have its own photo (photo id "<item>:<flavor>"); the item's photo until it is uploaded.
   const fp = st.flavor && item.id + ":" + st.flavor, photo = photoUrl(fp && S.photos[fp] ? fp : item.id);
+  const photoSources = [...new Set([photo, photoUrl(item.id), PHOTOS.has(item.id) ? `photos/${item.id}.jpg` : null].filter(Boolean))];
   return `<div class="sheet${inCart ? " has-cart-summary" : ""}" id="sheet"><button class="close" data-act="close" aria-label="${t("Назад", "Back")}">←</button>
     ${photo ? `<button class="hero-button" id="item-photo" data-act="item-photo" data-photo-name="${esc(L(item.name))}"
-      aria-haspopup="dialog" aria-label="${t("Открыть фото", "Open photo", "打开照片")}"><img class="hero" src="${esc(photo)}" alt=""></button>`
+      aria-haspopup="dialog" aria-label="${t("Открыть фото", "Open photo", "打开照片")}">
+      <img class="hero" src="${esc(photo)}" data-menu-photo="${esc(JSON.stringify(photoSources))}" alt=""></button>`
       : `<div class="hero" style="display:grid;place-items:center;font-size:32px">DAD</div>`}
     <div class="body stack">
       <div><h3 class="item-copy item-title">${productText(L(item.name).replace(/(^|\s)([авиксоу]) +(?=[\p{L}\p{N}])/giu, "$1$2\u00A0"))}</h3>${S.lang === "ru" ? `<div class="muted item-copy item-subtitle">${productText(item.name.en)}</div>` : ""}
@@ -1608,9 +1718,11 @@ function accountForm() {
 function renderAccount() {
   const phone = guestPhone();
   // A staff login (root…) signed in here: the way to the admin screens.
-  if (S.session && !phone) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
-    <div class="stack" style="margin-top:16px"><div style="font-weight:600">${t("Вы вошли как сотрудник", "Signed in as staff")}: ${esc(S.session.email.replace("@dad.cafe", ""))}</div>
-      <a class="btn" href="admin.html">${t("Открыть админку", "Open the admin")}</a>
+  if (S.session && (S.role || !phone)) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
+    <div class="stack" style="margin-top:16px"><div style="font-weight:600">${S.role ? t("Вы вошли как сотрудник", "Signed in as staff")
+      : t("Вы вошли", "Signed in")}: ${esc(S.session.email?.replace("@dad.cafe", "") || S.session.name)}</div>
+      ${S.role ? `<a class="btn" href="admin.html">${t("Открыть админку", "Open the admin")}</a>`
+        : `<button class="btn line" data-act="staff-check">${t("Проверить доступ сотрудника", "Check staff access")}</button>`}
       <button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button></div></div>`;
   if (!phone) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1><div style="margin-top:16px">${accountForm()}</div>${renderDessertPush()}</div>`;
   return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
@@ -2010,6 +2122,7 @@ function render() {
     morphdom($app, next, { onBeforeElUpdated: (from, to) =>
       !(from === document.activeElement && ["INPUT", "TEXTAREA"].includes(from.tagName)) &&
       !(from.dataset.newsPhoto && from.dataset.newsPhoto === to.dataset.newsPhoto && from.complete && from.naturalWidth > 0) &&
+      !(from.dataset.menuPhoto && from.dataset.menuPhoto === to.dataset.menuPhoto && from.complete && from.naturalWidth > 0) &&
       !(from.id === "qr" && from.dataset.link === to.dataset.link) && !from.isEqualNode(to) });
   } else {
     $app.innerHTML = html;
@@ -2055,6 +2168,7 @@ const errorText = (e) => ({
   omission_unavailable: t("Состав блюда изменился. Обновите меню и проверьте позицию в заказе.", "The recipe has changed. Refresh the menu and check the item in your order."),
   diameter_unavailable: t("Этот размер торта больше недоступен. Обновите меню и проверьте корзину.", "This cake size is no longer available. Refresh the menu and check your cart."),
   login_required: t("Войдите в аккаунт ещё раз", "Please sign in again"),
+  auth_unavailable: t("Связь с сервером временно недоступна. Попробуйте ещё раз.", "The server is temporarily unavailable. Try again.", "服务器暂不可用，请重试。"),
   no_price: t("У одной из позиций пока нет цены — обновите меню", "An item has no price yet — refresh the menu"),
   too_many: t("У вас уже три активных заказа. Дождитесь выдачи или отмените один из них.", "You already have three active orders. Pick up or cancel an order first."),
   costs_more: t("Замена дороже оплаченного — выберите другую позицию или доплатите на кассе", "The replacement costs more than you paid — pick another or pay the difference at the counter"),
@@ -2255,7 +2369,8 @@ document.addEventListener("click", async (e) => {
     S.tab = d.tab; S.item = null; S.extras = null; S.promoPostId = null; render(); window.scrollTo(0, 0);
     if (d.tab === "account") {
       if (!S.dessertPush.registration) void prepareDessertPush();
-      await refreshMyOrders(); render();
+      if (S.session && !S.role && !guestPhone()) void checkStaffRole();
+      void refreshMyOrders().then(() => { if (S.tab === "account") render(); });
     }
     return;
   }
@@ -2322,6 +2437,7 @@ document.addEventListener("click", async (e) => {
   }
   if (d.choice) { const [i, id] = d.choice.split("|"); S.choice[i] = id || null; render(); return; }
   switch (d.act) {
+    case "staff-check": void checkStaffRole(true); break;
     case "dessert-push": return toggleDessertPush();
     case "lang": S.lang = LANGUAGES[(LANGUAGES.indexOf(S.lang) + 1) % LANGUAGES.length]; store.set("lang", S.lang); render(); break;
     case "close-promo-post": closePromoPost(); break;
@@ -2385,37 +2501,45 @@ document.addEventListener("click", async (e) => {
       render(); waitForPhone(a.code); break;
     }
     case "auth": {
+      if (a.busy) break;
       if (a.mode !== "signin" && (!S.bot || !a.checked)) break;
       // What is in the fields now (autofill), not only what was typed.
       a.phone = document.getElementById("a-phone")?.value ?? a.phone;
       a.password = document.getElementById("a-pass")?.value || a.password;
       if (a.mode === "signin" && (!a.phone.trim() || !a.password)) { a.error = t("Введите телефон или логин и пароль", "Enter the phone or login and the password"); render(); break; }
       a.busy = true; a.error = null; render();
+      const generation = authGeneration, mode = a.mode, password = a.password;
       // Sign-in takes a phone or a login: «root» means root@dad.cafe.
       const text = a.phone.trim(), phoneLike = /^[\d+()\s-]+$/.test(text), dd = digits(text);
       const email = a.mode !== "signin" ? a.checked + GUEST_DOMAIN
         : text.includes("@") ? text.toLowerCase() : phoneLike && dd.length >= 10 && dd.length <= 15 ? dd + GUEST_DOMAIN : text.toLowerCase() + "@dad.cafe";
       try {
-        if (a.mode === "reset") {
-          const res = await fetch(SUPABASE_URL + "/functions/v1/telegram", { method: "POST", headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + SUPABASE_KEY, "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "reset", code: a.code, password: a.password }) }).then(r => r.json());
+        if (mode === "reset") {
+          const res = await boundedRequest(signal => api("/functions/v1/telegram",
+            { method: "POST", body: { action: "reset", code: a.code, password }, signal }));
           if (!res.phone) throw Object.assign(new Error(), { text: res.error || "" });
         }
-        const r = a.mode === "register"
-          ? await api("/auth/v1/signup", { method: "POST", body: { email, password: a.password, data: { name: a.name.trim() } } })
-          : await api("/auth/v1/token?grant_type=password", { method: "POST", body: { email, password: a.password } });
-        if (!r.access_token) throw Object.assign(new Error(), { text: "signup_disabled" });
-        saveSession(parseSession(r));
-        // Staff (owner, managers, baristas) go straight to the admin screens: the same session is used there.
-        const staffRole = await api("/rest/v1/staff?select=role", { token: S.session.access }).then(x => x[0]?.role).catch(() => null);
-        if (staffRole && a.mode === "signin") { S.role = staffRole; store.set("adminTab", null); location.href = "admin.html"; return; }
+        if (generation !== authGeneration) return;
+        const data = await boundedRequest(signal => mode === "register"
+          ? api("/auth/v1/signup", { method: "POST", body: { email, password, data: { name: a.name.trim() } }, signal })
+          : api("/auth/v1/token?grant_type=password", { method: "POST", body: { email, password }, signal }));
+        if (generation !== authGeneration) return;
+        const session = parseSession(data);
+        if (!session.access || !session.refresh || !session.id) throw Object.assign(new Error(), { text: "signup_disabled" });
+        saveSession(session);
         if (!c.name) { c.name = S.session.name; store.set("name", c.name); }
-        a.password = ""; setRef(null); await refreshMyOrders();
+        a.password = "";
+        a.busy = false; render();
+        if (mode === "signin") void checkStaffRole(true);
+        void refreshMyOrders().then(() => { if (S.tab === "account" || S.tab === "order") render(); });
+        return;
       } catch (err) {
+        if (generation !== authGeneration) return;
         const text = err.text || "";
         const needsPhoneCheck = a.mode !== "signin" && /not_checked|Database error saving/.test(text);
         if (needsPhoneCheck) { a.code = null; a.checked = null; }
-        a.error = needsPhoneCheck ? t("Подтвердите номер в Telegram ещё раз", "Please confirm the phone in Telegram again")
+        a.error = authUnavailable(err) ? t("Сервер пока не отвечает. Попробуйте ещё раз.", "The server is taking too long. Try again.", "服务器暂未响应，请重试。")
+          : needsPhoneCheck ? t("Подтвердите номер в Telegram ещё раз", "Please confirm the phone in Telegram again")
           : /no_account/.test(text) ? t("Этот номер ещё не зарегистрирован", "This number is not registered yet")
           : a.mode === "signin" ? t("Неверный телефон, логин или пароль", "Wrong phone, login or password")
           : /signup_disabled|email_provider_disabled/.test(text) ? t("Регистрация на сервере выключена", "Sign-ups are off on the server")
@@ -2425,7 +2549,7 @@ document.addEventListener("click", async (e) => {
       }
       a.busy = false; render(); break;
     }
-    case "signout": saveSession(null); S.history = []; c.sbpEarlyAccess = false; setRef(null); render(); break;
+    case "signout": saveSession(null); render(); break;
     case "place": {
       if (c.busy || !guestPhone() || S.paused) break;
       if (S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0) { render(); break; }
@@ -2434,18 +2558,22 @@ document.addEventListener("click", async (e) => {
       if ((pre && !slot) || (delivery && (!address || deliveryAddressTooLong(address)))) { render(); break; }
       c.busy = true; c.error = null; render();
       const payment = delivery || c.sbpEarlyAccess ? "sbp_early" : c.payment;
+      const generation = authGeneration;
       try {
         const tk = await token();
-        if (!tk) throw Object.assign(new Error(), { code: "login_required" });
+        if (!tk) throw Object.assign(new Error(), { code: S.session ? "auth_unavailable" : "login_required" });
+        if (generation !== authGeneration) break;
         const rows = await rpc("place_order", { p_name: c.name.trim(), p_comment: c.comment.trim(), p_takeaway: c.fulfillment !== "dinein",
           p_items: orderLines(), p_payment: payment, p_pickup_at: slot ? fromLocal(slot).toISOString() : null, p_phone: "",
           ...(address ? { p_address: address } : {}) }, tk);
+        if (generation !== authGeneration) break;
         const { id, token: orderToken } = rows[0];
         setRef({ id, token: orderToken });
         S.cart = []; store.set("cart", S.cart); c.comment = ""; c.slot = null; c.sbpEarlyAccess = false;
         await refreshMyOrder();
         S.pay = payment === "sbp_early" && S.myOrder?.id === id && canPayEarly(S.myOrder) ? true : null;
       } catch (err) {
+        if (generation !== authGeneration) break;
         if (err.code === "unavailable") { err.ids.forEach(id => S.stop.add(id)); }
         if (err.code === "insufficient_stock") await loadServer();
         if (err.code === "paused") { S.paused = true; }
@@ -2512,22 +2640,58 @@ document.addEventListener("click", async (e) => {
     if (data?.type === "dad-dessert-open" && (data.itemId === null || safeItemId(data.itemId))) void openDessertFromPush(data.itemId);
   });
   render();
+  window.addEventListener("storage", event => {
+    if (event.key !== "session") return;
+    let session;
+    try { session = JSON.parse(event.newValue); } catch { return; }
+    const rotated = Boolean(session && session.id === S.session?.id);
+    saveSession(session, { rotated, persist: false });
+    if (rotated) return;
+    S.account.busy = false;
+    render();
+    if (S.session && !guestPhone()) void checkStaffRole();
+    void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
+  });
   fetch("delivery-streets.json").then(r => r.ok ? r.json() : []).then(rows => {
     if (!Array.isArray(rows)) return;
     S.streets = [...new Set(rows.filter(name => typeof name === "string" && name.trim()).map(name => name.trim()))]
       .map(name => ({ name, search: streetSearchKey(name) }));
     if (S.streetPicker.open) render();
   }).catch(() => {});
-  // Everything at once: the menu file, the server data and the guest's order load in parallel.
-  const server = loadServer(), mine = refreshMyOrder();
+  // Neither the public catalog nor the personal order history holds up photos or the sign-in screen.
+  const server = loadServer();
+  if (S.session && !guestPhone()) void checkStaffRole();
+  void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
+  void loadPhotos();
   void loadPromoPosts().then(ok => { if (!ok) setTimeout(loadPromoPosts, 3000); });
-  // Bundled photos: the kitchen's (credited) and the bar's illustrations (photos.json lists every one).
-  const [menu, credits, bundled] = await Promise.all([fetch("menu.json").then(r => r.json()), fetch("photo_credits.json").then(r => r.json()).catch(() => ({})),
-    fetch("photos.json").then(r => r.json()).catch(() => [])]);
-  S.bundled = menu; PHOTO_CREDITS = credits; PHOTOS = new Set([...Object.keys(credits), ...bundled]); merge(); render();
-  await Promise.all([server, mine]); merge();
-  openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
-  render();
+  void fetch("photo_credits.json").then(r => r.json()).then(credits => {
+    PHOTO_CREDITS = credits;
+    for (const id of Object.keys(credits)) PHOTOS.add(id);
+    if (S.bundled) render();
+  }).catch(() => {});
+  void fetch("photos.json").then(r => r.json()).then(ids => {
+    if (!Array.isArray(ids)) return;
+    for (const id of ids) PHOTOS.add(id);
+    store.set("bundledPhotos", [...PHOTOS]);
+    if (S.bundled) render();
+  }).catch(() => {});
+  let linkedOpened = false;
+  const openInitialItem = () => {
+    if (linkedOpened) return;
+    openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
+    linkedOpened = Boolean(S.item);
+  };
+  const menu = fetch("menu.json").then(r => r.json()).then(bundled => {
+    S.bundled = bundled; merge();
+    openInitialItem();
+    render();
+  }).catch(() => {});
+  void Promise.all([server, menu]).then(() => {
+    if (!S.bundled) return;
+    merge();
+    openInitialItem();
+    render();
+  });
   // Keep the order status, stop-list and prices fresh while the page is open.
   // With an order on the way: every 5 s; otherwise the history once a minute. The page is drawn again only when
   // something changed, not on every poll.
@@ -2554,9 +2718,16 @@ document.addEventListener("click", async (e) => {
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden) return;
     void loadPromoPosts();
-    await Promise.all([loadServer(), refreshMyOrder()]); merge(); render();
+    void loadPhotos();
+    void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
+    await loadServer();
+    if (S.bundled) render();
   });
-  window.addEventListener("online", loadPromoPosts);
+  window.addEventListener("online", () => {
+    void loadPromoPosts();
+    void loadPhotos();
+    void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
+  });
 })();
 </script>
 </body>
