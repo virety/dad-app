@@ -1,0 +1,2240 @@
+if (!window.DADWeb) {
+  document.getElementById("app").textContent = "Не удалось загрузить DAD. Обновите страницу.";
+  throw new Error("DAD common.js did not load");
+}
+const { GUEST_DOMAIN, store, esc, productText, request, boundedRequest, parseSession, authUnavailable,
+  createSessionManager, ownerPhotoUrl, isStaffRole } = window.DADWeb;
+const PAYMENT_LINK = "https://qr.nspk.ru/AS1A004NVTEA9DA38MN8FKC20JTOR7HR?type=01&bank=100000000008&crc=3012";
+// Opening hours from Monday, null for a day off; the owner changes them in the app (settings 'hours').
+const DEFAULT_HOURS = [0, 1, 2, 3, 4, 5, 6].map(d => ({ open: "09:00", close: d === 4 || d === 5 ? "22:00" : "21:00" }));
+const PHONE = "+79046283013";
+const INSTAGRAM_URL = "https://www.instagram.com/dad.dreams_and_dreamers?lqvp=NmtrcnJoNXYwNHR2";
+const SLOT_MINUTES = 15, PREORDER_LEAD_MINUTES = 30, PREORDER_DAYS = 2, DELIVERY_DAYS = 8, KITCHEN_LEAD_MINUTES = 20, NEW_ITEM_DAYS = 14;
+const CAKE_PREORDER_DAYS = 8, CAKE_PREORDER_LEAD_MINUTES = 48 * 60;
+const VLAT_OFFSET = 10 * 3600e3;  // Vladivostok is UTC+10 all year
+const POLL_MS = 5000;
+
+const ALLERGENS = {
+  gluten: ["Глютен", "Gluten"], crustaceans: ["Ракообразные", "Crustaceans"], molluscs: ["Моллюски", "Molluscs"],
+  fish: ["Рыба", "Fish"], eggs: ["Яйца", "Eggs"], milk: ["Молоко/лактоза", "Milk/lactose"], soy: ["Соя", "Soy"],
+  peanuts: ["Арахис", "Peanuts"], nuts: ["Орехи", "Tree nuts"], sesame: ["Кунжут", "Sesame"], mustard: ["Горчица", "Mustard"],
+  celery: ["Сельдерей", "Celery"], sulfites: ["Сульфиты", "Sulfites"],
+};
+const MILKS = { regular: ["Обычное", "Regular"], lactoseFree: ["Безлактозное", "Lactose-free"], banana: ["Банановое", "Banana"],
+  coconut: ["Кокосовое", "Coconut"], almond: ["Миндальное", "Almond"] };
+const PAYMENTS = { sbp: ["СБП по QR", "SBP by QR"], card: ["Картой на кассе", "Card at the counter"], cash: ["Наличными", "Cash"] };
+const STATUS = {
+  unpaid: ["Оплатите заказ — после оплаты он уйдёт баристе", "Please pay — then the order goes to the barista"],
+  new: ["Бариста проверяет оплату и заказ", "The barista is checking the payment and the order"],
+  waiting: ["Кое-чего не хватает — выберите замену", "Something ran out — choose a replacement"],
+  accepted: ["Готовится", "Being prepared"], ready: ["Готов — заберите на баре", "Ready — pick it up at the bar"],
+  done: ["Выдан. Приятного аппетита!", "Picked up. Enjoy!"], rejected: ["Нет в наличии", "Out of stock"],
+  cancelled: ["Отменён", "Cancelled"], no_show: ["Заказ не забрали", "Not picked up"],
+};
+const FINISHED = ["done", "rejected", "cancelled", "no_show"];
+
+const DELIVERY_ADDRESS_MAX = 200;
+const DELIVERY_CITY = "Владивосток";
+const STREET_TYPES = "улица|ул|переулок|пер|проспект|просп|пр кт|пр т|проезд|пр|набережная|наб|площадь|пл|шоссе|тракт|бульвар|бул|б р|тупик|аллея";
+const CITY_PREFIX = /^(?:г(?:ород)?\.?\s+)?владивосток(?:\s*[,;]\s*|\s+|$)/i;
+const HOUSE_PREFIX = /^(?:дом\s+|д(?:\.\s*|\s+|(?=\d)))/i;
+const APARTMENT_PREFIX = /^(?:квартира\s+|кв(?:\.\s*|\s+|(?=\d)))/i;
+const addressPart = (value) => String(value ?? "").trim().replace(/\s+/g, " ").replace(/^[,;]+\s*|\s*[,;]+$/g, "");
+function migrateDeliveryAddress(legacy) {
+  const address = { street: "", house: "", apartment: "", details: "" };
+  if (typeof legacy !== "string") return address;
+  const original = legacy.trim().replace(CITY_PREFIX, "");
+  const parts = original.split(/[,;]\s*/).map(addressPart).filter(Boolean);
+  if (!parts.length) return address;
+  address.street = parts.shift();
+  if (parts.length && new RegExp(`^(?:${STREET_TYPES})\\.?$`, "i").test(parts[0])) address.street += " " + parts.shift();
+  if (parts.length && /^\d/.test(parts[0].replace(HOUSE_PREFIX, ""))) {
+    address.house = parts.shift().replace(HOUSE_PREFIX, "");
+  } else {
+    const combined = address.street.match(/^(.+?)\s+((?:(?:д\.?|дом)\s*)?\d+[\p{L}\d/-]*(?:\s+(?:к(?:орп(?:ус)?)?|стр(?:оение)?)\.?\s*\d+[\p{L}]*)?)$/iu);
+    if (combined) { address.street = combined[1]; address.house = combined[2].replace(HOUSE_PREFIX, ""); }
+  }
+  if (!address.house) return { street: "", house: "", apartment: "", details: original };
+  const apartment = parts.findIndex(part => APARTMENT_PREFIX.test(part));
+  if (apartment !== -1) address.apartment = parts.splice(apartment, 1)[0].replace(APARTMENT_PREFIX, "");
+  else if (parts.length === 1 && /^\d+[а-яa-z]?$/.test(parts[0])) address.apartment = parts.pop();
+  address.details = parts.join(", ");
+  return address;
+}
+function deliveryAddressText({ street, house, apartment, details }) {
+  street = addressPart(street).replace(CITY_PREFIX, "");
+  house = addressPart(house).replace(HOUSE_PREFIX, "");
+  apartment = addressPart(apartment).replace(APARTMENT_PREFIX, "");
+  if (!street || !house) return "";
+  return [DELIVERY_CITY, street, "д. " + house, apartment && "кв. " + apartment, addressPart(details)].filter(Boolean).join(", ");
+}
+const deliveryAddressTooLong = (address) => Array.from(address).length > DELIVERY_ADDRESS_MAX;
+const savedCart = store.get("cart", []);
+const LANGUAGES = ["ru", "en", "zh"];
+const savedLanguage = store.get("lang", (navigator.language || "ru").toLowerCase().split("-")[0]);
+const savedPromoPosts = store.get("promoPosts", null);
+const freshPromoCache = Array.isArray(savedPromoPosts?.posts) && Math.abs(Date.now() - savedPromoPosts.receivedAt) < 10 * 60e3;
+
+const S = {
+  lang: LANGUAGES.includes(savedLanguage) ? savedLanguage : "en",
+  tab: "menu", section: "kitchen", query: "", freshItems: [], promoPosts: freshPromoCache ? savedPromoPosts.posts : [], promoPostId: null,
+  bundled: null, menu: null, custom: [], prices: {}, stop: new Set(store.get("stop", [])), photos: store.get("photos", {}), paused: false, hours: store.get("hours", null), addons: store.get("addons", []), promos: store.get("promos", []), milkExtra: store.get("milkExtra", {}), stock: {}, extras: null,
+  cart: Array.isArray(savedCart) ? savedCart.filter(line => typeof line?.id === "string").map(({ item_comment, ...line }) => line) : [],
+  session: store.get("session", null), myRef: store.get("myRef", null),
+  myOrder: null, history: [], item: null, pay: null,
+  checkout: { name: store.get("name", ""), comment: "", later: false, day: 0, slot: null,
+    fulfillment: "pickup", address: store.get("deliveryAddress", null) || migrateDeliveryAddress(store.get("address", "")),
+    payment: store.get("payment", "card") === "cash" ? "cash" : "card", sbpEarlyAccess: false, busy: false, error: null },
+  account: { mode: "signin", phone: "", name: "", password: "", busy: false, error: null, code: null, checked: null },
+  streets: [], streetPicker: { open: false, index: -1 },
+  dessertPush: { registration: null, key: null, subscription: null, busy: false, issue: null, pendingItem: null },
+  bot: null,  // Telegram bot that confirms phones (settings telegram_bot), once phone_check is on
+};
+const t = (ru, en, zh = en) => S.lang === "ru" ? ru : S.lang === "zh" ? zh : en;
+const translated = (x, lang) => x?.[lang] || (lang !== "ru" && x?.en) || x?.ru || "";
+const L = (x) => translated(x, S.lang);
+const price = (p) => p.toLocaleString("ru-RU") + " ₽";
+const unit = (u) => u === "ml" ? t("мл", "ml") : u === "pc" ? t("шт", "pc") : u === "diameter" ? t("см", "cm") : t("г", "g");
+// Desserts sold by the slice (unit "cut"): amount 8, 6 or 4 is that fraction of the cake, 1 is the whole cake.
+const cutText = (a) => a === 1 ? t("целиком", "whole") : "1/" + a;
+const diameterText = (a) => `${t("диаметр", "diameter")} ${a} ${unit("diameter")}`;
+const CAKE_CATEGORIES = new Set(["custards", "cream-cheese"]);
+const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "raspberry-pistachio"]);
+const CAKE_DIAMETERS = [18, 25];
+const cakeMultiplier = (amount) => amount === 18 ? 2 : 3;
+const isCakePreorder = (variant) => variant?.unit === "diameter";
+const cakePreorderPrice = (id, variant, flavor) => {
+  if (variant.price === undefined) return null;
+  const whole = flavor ? S.prices[id + ":" + flavor]?.[1] : null;
+  return whole == null ? variant.price : whole * cakeMultiplier(variant.amount);
+};
+const offeredVariants = (item) => item.variants.filter(v => !isCakePreorder(v) || v.price != null
+  || item.flavors?.some(f => cakePreorderPrice(item.id, v, f.id) != null));
+const isCut = (item) => item.variants.some(v => v.unit === "cut");
+// A quarter for those: guests take it most often.
+const defVariant = (item) => item.variants.find(v => v.unit === "cut" && v.amount === 4) || offeredVariants(item)[0];
+const kbju = (n) => n ? `${esc(n.kcal)} / ${fmt(n.protein)} / ${fmt(n.fat)} / ${fmt(n.carbs)}` : "";
+const fmt = (x) => (Math.round(x * 10) / 10).toLocaleString(S.lang === "ru" ? "ru-RU" : "en-US", { minimumFractionDigits: 1 });
+// 8 921…, +7 921… and 921… (ten digits, without the country code) are the same Russian number.
+const digits = (s) => {
+  const raw = String(s).trim(), d = raw.replace(/\D/g, "");
+  if (raw.startsWith("+")) return d;
+  return d.length === 11 && d[0] === "8" ? "7" + d.slice(1) : d.length === 10 && d[0] === "9" ? "7" + d : d;
+};
+function phoneText(value, typing = false) {
+  const raw = String(value ?? "");
+  if (!/^[\d\s()+-]*$/.test(raw) || !/\d/.test(raw)) return raw;
+  let d = digits(raw);
+  if (typing && !raw.trim().startsWith("+")) {
+    if (d.length < 11 && d[0] === "8") d = "7" + d.slice(1);
+    else if (d.length < 11 && d[0] === "9") d = "7" + d;
+  }
+  if (d[0] !== "7" || d.length > 11 || (!typing && d.length !== 11)) return "+" + d;
+  return ["+7", d.slice(1, 4), [d.slice(4, 7), d.slice(7, 9), d.slice(9)].filter(Boolean).join("-")].filter(Boolean).join(" ");
+}
+const PHONE_TEXT = phoneText(PHONE);
+const cafeLinks = () => `<span class="cafe-links"><a href="tel:${PHONE}">${PHONE_TEXT}</a>
+  <a href="${INSTAGRAM_URL}" target="_blank" rel="noopener noreferrer">Instagram</a></span>`;
+const guestPhone = () => S.session?.email?.endsWith(GUEST_DOMAIN) ? S.session.email.slice(0, -GUEST_DOMAIN.length) : null;
+
+const STREET_TYPE_PREFIX = new RegExp(`^(?:${STREET_TYPES})\\s+`);
+const STREET_TYPE_SUFFIX = new RegExp(`\\s+(?:${STREET_TYPES})$`);
+const streetSearchKey = (value) => (value.toLowerCase().replace(/ё/g, "е").match(/[\p{L}\p{N}]+/gu) || []).join(" ")
+  .replace(STREET_TYPE_PREFIX, "").replace(STREET_TYPE_SUFFIX, "");
+function matchingDeliveryStreets() {
+  const query = streetSearchKey(S.checkout.address.street || "");
+  if (query.replace(/\s/g, "").length < 2) return [];
+  const prefix = [], contains = [];
+  const words = query.split(" ");
+  for (const { name, search } of S.streets) {
+    if (search.startsWith(query)) prefix.push(name);
+    else if (words.every(word => search.includes(word))) contains.push(name);
+  }
+  return [...prefix, ...contains].slice(0, 7);
+}
+function closeStreetPicker() {
+  S.streetPicker.open = false;
+  S.streetPicker.index = -1;
+}
+function setAddressField(field, value) {
+  S.checkout.address[field] = value;
+  store.set("deliveryAddress", S.checkout.address);
+}
+
+function chooseDeliveryStreet(name) {
+  if (!matchingDeliveryStreets().includes(name)) return;
+  setAddressField("street", name);
+  closeStreetPicker();
+  const input = document.getElementById("c-street");
+  if (input) input.value = name;
+  render();
+}
+
+// ── Vladivostok time ────────────────────────────────────────────────────────
+// A "local" Date here holds Vladivostok wall time in its UTC fields.
+const local = (d = new Date()) => new Date(d.getTime() + VLAT_OFFSET);
+const fromLocal = (l) => new Date(l.getTime() - VLAT_OFFSET);
+const mins = (s) => +s.slice(0, 2) * 60 + +s.slice(3, 5);
+const shortTime = (s) => s.replace(/^0(\d)/, "$1");
+// Hours of the day of a local date (Monday first in the stored week); null on a day off.
+const dayHours = (l) => (Array.isArray(S.hours) && S.hours.length === 7 ? S.hours : DEFAULT_HOURS)[(l.getUTCDay() + 6) % 7] || null;
+const minuteOf = (l) => l.getUTCHours() * 60 + l.getUTCMinutes();
+const isOpen = (l = local()) => { const h = dayHours(l); return !!h && minuteOf(l) >= mins(h.open) && minuteOf(l) < mins(h.close); };
+const hhmm = (l) => String(l.getUTCHours()).padStart(2, "0") + ":" + String(l.getUTCMinutes()).padStart(2, "0");
+const weekday = (l) => t(
+  ["вс", "пн", "вт", "ср", "чт", "пт", "сб"],
+  ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+  ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
+)[l.getUTCDay()];
+function dayName(l) {
+  const today = local(); today.setUTCHours(0, 0, 0, 0);
+  const d = new Date(l); d.setUTCHours(0, 0, 0, 0);
+  const diff = Math.round((d - today) / 864e5);
+  return diff === 0 ? t("Сегодня", "Today", "今天") : diff === 1 ? t("Завтра", "Tomorrow", "明天")
+    : weekday(d) + ` ${d.getUTCDate()}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+const pickupText = (iso) => { const l = local(new Date(iso)); return dayName(l).toLowerCase() + ", " + hhmm(l); };
+function hoursStatus(now = local()) {
+  if (isOpen(now)) {
+    const close = shortTime(dayHours(now).close);
+    return t(`Открыто до ${close}`, `Open until ${close}`, `营业至 ${close}`);
+  }
+  // The next opening: later today, tomorrow or on a weekday.
+  for (let off = 0; off <= 7; off++) {
+    const day = new Date(now); day.setUTCDate(day.getUTCDate() + off);
+    const h = dayHours(day);
+    if (!h || (off === 0 && minuteOf(now) >= mins(h.open))) continue;
+    const at = shortTime(h.open);
+    const when = off === 0 ? t(`в ${at}`, `at ${at}`, at)
+      : off === 1 ? t(`завтра в ${at}`, `tomorrow at ${at}`, `明天 ${at}`)
+      : t(`${weekday(day)} в ${at}`, `${weekday(day)} at ${at}`, `${weekday(day)} ${at}`);
+    return t(`Закрыто · откроемся ${when}`, `Closed · opens ${when}`, `已打烊 · ${when} 开始营业`);
+  }
+  return t("Закрыто", "Closed", "已打烊");
+}
+/** Pre-order times by day from 30 minutes after opening to 15 minutes before closing. */
+function slots(days = PREORDER_DAYS, leadMinutes = PREORDER_LEAD_MINUTES) {
+  const now = local(), earliest = new Date(now.getTime() + leadMinutes * 6e4), out = [];
+  for (let off = 0; off < days; off++) {
+    const day = new Date(now); day.setUTCHours(0, 0, 0, 0); day.setUTCDate(day.getUTCDate() + off);
+    const h = dayHours(day);
+    if (!h) continue;
+    const last = new Date(day.getTime() + (mins(h.close) - 15) * 6e4);
+    const list = [];
+    for (let s = new Date(day.getTime() + (mins(h.open) + 30) * 6e4); s <= last; s = new Date(s.getTime() + SLOT_MINUTES * 6e4)) {
+      if (s >= earliest) list.push(s);
+    }
+    if (list.length) out.push(list);
+  }
+  return out;
+}
+
+// ── Supabase ────────────────────────────────────────────────────────────────
+async function api(path, options) {
+  try {
+    return await request(path, options);
+  } catch (error) {
+    if (typeof error.text !== "string") throw error;
+    const unavailable = error.text.match(/unavailable:([\w,:-]+)/);
+    const message = error.text.match(/"message":"(closed|paused|bad_time|bad_phone|cake_preorder_required|cake_preorder_too_soon|insufficient_stock|delivery_preorder_only|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/);
+    error.code = unavailable ? "unavailable" : message?.[1] || String(error.status);
+    if (unavailable) error.ids = unavailable[1].split(",");
+    throw error;
+  }
+}
+const rpc = (name, args, token, signal) => api("/rest/v1/rpc/" + name, { method: "POST", body: args, token, signal });
+
+const sessionManager = createSessionManager(S, {
+  onReplace() {
+    S.role = null;
+    S.history = [];
+    S.checkout.busy = false;
+    S.checkout.sbpEarlyAccess = false;
+    setRef(null);
+  },
+  onExpire: render,
+});
+const { saveSession, token } = sessionManager;
+
+async function checkStaffRole(redirect = false) {
+  const generation = sessionManager.generation;
+  try {
+    const access = await token();
+    if (!access || generation !== sessionManager.generation) return;
+    const rows = await boundedRequest(signal => api("/rest/v1/staff?select=role", { token: access, signal }));
+    if (generation !== sessionManager.generation) return;
+    S.role = isStaffRole(rows[0]?.role) ? rows[0].role : null;
+    if (S.role && redirect) { store.set("adminTab", null); location.href = "admin.html"; return; }
+    if (S.tab === "account") render();
+  } catch {}
+}
+
+// ── Menu ────────────────────────────────────────────────────────────────────
+const allItems = (m) => m.sections.flatMap(s => s.categories.flatMap(c => c.items));
+const isNewRow = (c) => c.created_at && (Date.now() - Date.parse(c.created_at)) < NEW_ITEM_DAYS * 864e5;
+/** Same merge as CafeMenu.merged in the apps: admin edits replace bundled items, new ones go to «Новинки». */
+function merge() {
+  const m = structuredClone(S.bundled);
+  const bundledItems = new Map(allItems(S.bundled).map(i => [i.id, i]));
+  const custom = S.custom.map(row => {
+    const item = structuredClone(row.item);
+    const original = bundledItems.get(row.id);
+    for (const variant of item.variants || []) {
+      const base = original?.variants.find(v => v.amount === variant.amount && v.unit === variant.unit
+        && (v.milk ?? null) === (variant.milk ?? null));
+      if (base?.removableSauce) variant.removableSauce ??= base.removableSauce;
+      if (base?.removableIngredients) variant.removableIngredients ??= base.removableIngredients;
+    }
+    return { ...row, item };
+  });
+  const edit = Object.fromEntries(custom.filter(c => bundledItems.has(c.id)).map(c => [c.id, c]));
+  const moved = [];
+  const freshRows = [];
+  for (const s of m.sections) for (const c of s.categories) {
+    c.items = c.items.flatMap(item => {
+      const e = edit[item.id];
+      if (!e) return [item];
+      if (e.item.hidden) return [];
+      if (e.section_id !== s.id || e.category_id !== c.id) { moved.push(e); return []; }
+      return [e.item];
+    });
+  }
+  for (const c of [...custom.filter(c => !bundledItems.has(c.id)), ...moved]) {
+    if (c.item.hidden) continue;
+    const s = m.sections.find(s => s.id === c.section_id);
+    if (!s) continue;
+    const fresh = !bundledItems.has(c.id) && isNewRow(c);
+    if (fresh) freshRows.push(c);
+    let cat = s.categories.find(x => x.id === (fresh ? "new" : c.category_id));
+    if (!cat && fresh) { cat = { id: "new", title: { ru: "Новинки", en: "New" }, items: [] }; s.categories.unshift(cat); }
+    (cat || s.categories[s.categories.length - 1]).items.push(c.item);
+  }
+  const customCategories = new Map(custom.map(row => [row.id, row.category_id]));
+  for (const section of m.sections) for (const category of section.categories) for (const item of category.items) {
+    const p = S.prices[item.id];
+    if (p) for (const v of item.variants) if (p[v.amount] != null) v.price = p[v.amount];
+    const whole = item.variants.find(v => v.unit === "cut" && v.amount === 1);
+    if (!whole || section.id !== "desserts" || !CAKE_CATEGORIES.has(customCategories.get(item.id) || category.id) || CAKE_EXCLUSIONS.has(item.id)) continue;
+    const wholePrice = whole.price ?? item.price ?? null;
+    for (const amount of CAKE_DIAMETERS) {
+      if (item.variants.some(v => v.amount === amount)) continue;
+      item.variants.push({ amount, unit: "diameter", price: wholePrice == null ? null : wholePrice * cakeMultiplier(amount),
+        allergens: whole.allergens, mayContain: whole.mayContain });
+    }
+  }
+  S.menu = m;
+  S.freshItems = freshRows.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).map(row => row.item);
+}
+let itemsOf = { menu: null, map: new Map() };
+const findItem = (id) => {
+  if (!S.menu) return undefined;
+  if (itemsOf.menu !== S.menu) {
+    const map = new Map();
+    for (const i of allItems(S.menu)) if (!map.has(i.id)) map.set(i.id, i);
+    itemsOf = { menu: S.menu, map };
+  }
+  return itemsOf.map.get(id);
+};
+const safeItemId = (id) => typeof id === "string" && /^[a-z0-9][a-z0-9_-]{0,99}$/i.test(id);
+function openLinkedItem(id) {
+  if (!safeItemId(id) || S.item || S.tab !== "menu") return;
+  const item = findItem(id);
+  if (item && !item.hidden) openItemDetail(item.id);
+}
+const itemPrice = (item, v) => v.price ?? (v.unit === "diameter" ? null : item.price ?? null);
+// Stop-list by hand, and desserts counted on the counter that ran out (table stock).
+const diameterStopKey = (id, amount) => `${id}:diameter:${amount}`;
+function available(id, flavor, variant) {
+  const flavorKey = flavor && id + ":" + flavor;
+  if (S.stop.has(id) || (flavorKey && S.stop.has(flavorKey))) return false;
+  if (isCakePreorder(variant)) return cakePreorderPrice(id, variant, flavor) != null && !S.stop.has(diameterStopKey(id, variant.amount));
+  return S.stock[id]?.left_units !== 0 && (!flavorKey || S.stock[flavorKey]?.left_units !== 0);
+}
+const itemAvailable = (item) => offeredVariants(item).some(v => item.flavors?.length
+  ? item.flavors.some(f => available(item.id, f.id, v)) : available(item.id, null, v));
+const photoUrl = (id) => ownerPhotoUrl(S.photos[id]);
+// The small copy for lists (about 20 KB instead of 200): "t/<path>" next to the photo; older uploads fall back to the big one.
+const thumbUrl = (id) => ownerPhotoUrl(S.photos[id], true);
+const promoPhotoUrl = (path) => /^promo-posts\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(path)
+  ? ownerPhotoUrl(path) : null;
+
+let photoRequest;
+function loadPhotos() {
+  if (photoRequest) return photoRequest;
+  photoRequest = boundedRequest(signal => api("/rest/v1/photos?select=item_id,path", { signal })).then(rows => {
+    if (!Array.isArray(rows)) return;
+    const photos = Object.fromEntries(rows.map(row => [row.item_id, row.path]));
+    const changed = JSON.stringify(photos) !== JSON.stringify(S.photos);
+    S.photos = photos;
+    store.set("photos", photos);
+    if (changed && S.bundled) render();
+  }).catch(() => {}).finally(() => { photoRequest = null; });
+  return photoRequest;
+}
+
+let promoRequest;
+function loadPromoPosts() {
+  if (promoRequest) return promoRequest;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  promoRequest = api("/rest/v1/promo_posts?select=*&published_at=not.is.null&order=published_at.desc",
+    { signal: controller.signal }).then(posts => {
+    if (!Array.isArray(posts)) return false;
+    // The public database policy already checks publication against the server clock.
+    const fresh = posts.filter(post => safeItemId(post?.id) && post.published_at);
+    const changed = JSON.stringify(S.promoPosts) !== JSON.stringify(fresh);
+    S.promoPosts = fresh;
+    store.set("promoPosts", { posts: fresh, receivedAt: Date.now() });
+    if (!fresh.some(post => post.id === S.promoPostId)) S.promoPostId = null;
+    if (changed && S.bundled) render();
+    for (const image of $app.querySelectorAll("img[data-promo-photo]")) {
+      if (image.complete && !image.naturalWidth) image.src = image.src;
+    }
+    return true;
+  }).catch(() => false).finally(() => { clearTimeout(timer); promoRequest = null; });
+  return promoRequest;
+}
+
+async function loadServer() {
+  const load = (path) => boundedRequest(signal => api(path, { signal })).catch(() => null);
+  const [custom, prices, stop, settings, addons, promos, stock] = await Promise.all([
+    load("/rest/v1/menu_items?select=*&order=created_at.asc"),
+    load("/rest/v1/prices?select=item_id,amount,price"),
+    load("/rest/v1/stoplist?select=item_id"),
+    load("/rest/v1/settings?select=key,value&key=in.(orders_paused,phone_check,telegram_bot,hours,milk_extra)"),
+    load("/rest/v1/addons?select=*&order=kind.asc,name.asc"),
+    load("/rest/v1/promos?select=*&order=created_at.asc"),
+    load("/rest/v1/stock?select=item_id,cut,left_units"),
+  ]);
+  if (promos) { S.promos = promos; store.set("promos", promos); }
+  if (stock) S.stock = Object.fromEntries(stock.map(r => [r.item_id, r]));
+  if (custom) S.custom = custom;
+  if (addons) { S.addons = addons; store.set("addons", addons); }
+  if (prices) { S.prices = {}; for (const p of prices) (S.prices[p.item_id] ||= {})[p.amount] = p.price; }
+  if (stop) { S.stop = new Set(stop.map(r => r.item_id)); store.set("stop", [...S.stop]); }
+  if (settings) {
+    const v = Object.fromEntries(settings.map(r => [r.key, r.value]));
+    S.paused = v.orders_paused === true;
+    if (v.milk_extra && typeof v.milk_extra === "object") { S.milkExtra = v.milk_extra; store.set("milkExtra", v.milk_extra); }
+    if (Array.isArray(v.hours) && v.hours.length === 7) { S.hours = v.hours; store.set("hours", v.hours); }
+    S.bot = v.phone_check === true && typeof v.telegram_bot === "string" ? v.telegram_bot : null;
+  }
+  if (S.bundled) merge();
+}
+
+// ── Cart ────────────────────────────────────────────────────────────────────
+const omissionIds = (line) => Array.isArray(line.omissions) ? [...new Set(line.omissions.filter(id => typeof id === "string"))].sort() : [];
+const lineKey = (l) => JSON.stringify([l.id, l.amount, l.milk || null, l.flavor || null, l.addons || [], l.noSauce === true,
+  omissionIds(l), l.unit || null, l.temperature || null, l.diluteIce ?? null, l.noSyrup === true, l.replacementSyrup?.id || null]);
+const eligibleIngredients = (v) => Array.isArray(v?.removableIngredients) ? v.removableIngredients : [];
+const selectedIngredients = (v, selection) => {
+  const ids = omissionIds(selection);
+  return eligibleIngredients(v).filter(ingredient => ids.includes(ingredient.id));
+};
+const isDeliveryCheckout = (checkout = S.checkout) => checkout.fulfillment === "delivery";
+// Drink add-ons (syrups, jam, cinnamon…) the owner keeps in the app; targets "cat:<category>" or "item:<item>".
+// Built once per menu: every price asks for it (promotions, add-ons).
+let categoryOf = { menu: null, map: {} };
+function itemCategory(id) {
+  if (categoryOf.menu !== S.menu) {
+    const map = {};
+    for (const s of S.menu?.sections || []) for (const c of s.categories) if (c.id !== "new") for (const i of c.items) map[i.id] ??= c.id;
+    for (const c of S.custom) map[c.id] = c.category_id;
+    categoryOf = { menu: S.menu, map };
+  }
+  return categoryOf.map[id];
+}
+// "-item:<id>" leaves a drink out of a whole category (no syrup in an espresso).
+const normalizedAddonName = (name) => (name || "").toLowerCase().replace(/ё/g, "е").trim();
+const addonGroup = (kind) => {
+  const word = normalizedAddonName(kind).split(/\s+/, 1)[0];
+  if (["сироп", "сиропы", "syrup", "syrups"].includes(word)) return 0;
+  if (["кордиал", "кордиалы", "cordial", "cordials"].includes(word)) return 2;
+  return 1;
+};
+const ADDON_GROUP_NAMES = [["Сиропы", "Syrups", "糖浆"], ["Другие добавки", "Other add-ons", "其他加料"], ["Кордиалы", "Cordials", "风味浓缩液"]];
+const addonNames = (a) => [normalizedAddonName(a.name), normalizedAddonName(a.name_en)];
+const freeKitchenAddon = (a) => a.price === 0 && addonNames(a).some(name => ["корица", "сахар", "cinnamon", "sugar"].includes(name));
+const syrupPriority = (a) => {
+  const names = addonNames(a);
+  if (names.some(name => ["карамель", "caramel"].includes(name))) return 0;
+  if (names.some(name => ["соленая карамель", "salted caramel"].includes(name))) return 1;
+  return 2;
+};
+const sortSyrups = (a, b) => syrupPriority(a) - syrupPriority(b) || a.name.localeCompare(b.name);
+const sortAddons = (a, b) => addonGroup(a.kind) - addonGroup(b.kind)
+  || (addonGroup(a.kind) === 0 ? sortSyrups(a, b) : a.name.localeCompare(b.name));
+const addonGroupTitle = (group) => ADDON_GROUP_NAMES[group][S.lang === "ru" ? 0 : S.lang === "zh" ? 2 : 1];
+const addonGroupTitles = (list) => [...new Set(list.map(a => addonGroupTitle(addonGroup(a.kind))))];
+const addonsFor = (item) => S.addons.filter(a => !a.hidden && !a.targets.includes("-item:" + item.id)
+    && (a.targets.includes("item:" + item.id) || a.targets.includes("cat:" + itemCategory(item.id))))
+  .sort(sortAddons);
+const addonsOf = (l) => (l.addons || []).map(id => S.addons.find(a => a.id === id && !a.hidden)).filter(Boolean);
+const ZH_ADDON_NAMES = {
+  "амаретто": "阿玛雷托风味", "карамель": "焦糖", "соленая карамель": "海盐焦糖", "тирамису": "提拉米苏",
+  "лаванда": "薰衣草", "попкорн": "爆米花", "мята": "薄荷", "ваниль": "香草", "бузина": "接骨木花",
+  "имбирь": "生姜", "имбирный пряник": "姜饼", "фундук": "榛子", "миндаль": "杏仁", "фисташка": "开心果",
+  "корица": "肉桂", "сахар": "糖",
+};
+const syrupName = (a, lang) => translated({ ru: a.name, en: a.name_en, zh: a.name_zh || ZH_ADDON_NAMES[normalizedAddonName(a.name)] }, lang);
+const addonName = (a) => syrupName(a, S.lang);
+const addonPrice = (a) => a.price === 0 ? t("бесплатно", "free", "免费") : "+" + price(a.price);
+const DEFAULT_DRINK_TEMPERATURE = new Map([
+  ["americano", "hot"], ["cappuccino", "hot"], ["latte", "hot"],
+  ["bumble-orange", "cold"], ["bumble-cherry", "cold"],
+]);
+const DRINK_TEMPERATURE_NAMES = {
+  hot: { ru: "Горячий", en: "Hot", zh: "热饮" },
+  cold: { ru: "Холодный", en: "Cold", zh: "冷饮" },
+};
+const BUMBLE_SYRUPS = new Map([
+  ["bumble-orange", { ru: "Карамельный", en: "Caramel", zh: "焦糖" }],
+  ["bumble-cherry", { ru: "Вишнёвый", en: "Cherry", zh: "樱桃" }],
+]);
+const drinkTemperature = (id, selection) => DEFAULT_DRINK_TEMPERATURE.has(id)
+  ? (["hot", "cold"].includes(selection.temperature) ? selection.temperature : DEFAULT_DRINK_TEMPERATURE.get(id)) : null;
+const needsIceAnswer = (id, temperature) => id === "tea-bag" || (id === "americano" && temperature === "hot");
+const replacementSyrups = () => S.addons.filter(a => !a.hidden && addonGroup(a.kind) === 0)
+  .sort(sortSyrups);
+const NO_SYRUP_NAME = { ru: "Без сиропа", en: "No syrup", zh: "不加糖浆" };
+
+function drinkSummary(line, language = S.lang) {
+  const temperature = translated(DRINK_TEMPERATURE_NAMES[line.temperature], language);
+  let ice = "";
+  if (line.diluteIce === true) ice = translated({ ru: "Разбавить льдом", en: "Dilute with ice", zh: "加冰稀释" }, language);
+  if (line.diluteIce === false) ice = translated({ ru: "Без льда", en: "No ice", zh: "不加冰" }, language);
+  let syrup = "";
+  if (line.noSyrup === true) syrup = translated(NO_SYRUP_NAME, language);
+  else if (line.replacementSyrup?.name) {
+    const name = syrupName(line.replacementSyrup, language);
+    syrup = translated({ ru: `Сироп: ${name} (замена)`, en: `Syrup: ${name} (replacement)`, zh: `糖浆：${name}（替换）` }, language);
+  }
+  return [temperature, ice, syrup].filter(Boolean).join(" · ");
+}
+/** Search in a long list: what contains the words typed (name or kind: «сироп» lists all syrups), otherwise what is
+ *  close — a typo or another ending («карамел», «кормель» → «Солёная карамель»). */
+function searchAddons(list, query) {
+  const norm = (s) => (s || "").toLowerCase().replace(/ё/g, "е").trim();
+  const words = (s) => norm(s).split(/[^\p{L}\d]+/u).filter(Boolean);
+  const typed = norm(query);
+  if (!typed) return { found: list, similar: false };
+  // «karamel» typed on a Latin keyboard → «карамел».
+  const latin = [["shch", "щ"], ["sch", "щ"], ["ch", "ч"], ["sh", "ш"], ["zh", "ж"], ["kh", "х"], ["ts", "ц"], ["yu", "ю"], ["ya", "я"], ["yo", "е"],
+    ["a", "а"], ["b", "б"], ["v", "в"], ["g", "г"], ["d", "д"], ["e", "е"], ["z", "з"], ["i", "и"], ["y", "ы"], ["k", "к"], ["l", "л"], ["m", "м"],
+    ["n", "н"], ["o", "о"], ["p", "п"], ["r", "р"], ["s", "с"], ["t", "т"], ["u", "у"], ["f", "ф"], ["h", "х"], ["c", "к"], ["w", "в"], ["x", "кс"], ["j", "й"], ["q", "к"]];
+  const cyr = latin.reduce((s, [l, c]) => s.split(l).join(c), typed);
+  if (cyr !== typed) {
+    const a = findAddons(list, typed, norm, words);
+    if (a.found.length && !a.similar) return a;
+    const b = findAddons(list, cyr, norm, words);
+    return b.found.length ? b : a;
+  }
+  return findAddons(list, typed, norm, words);
+}
+function findAddons(list, q, norm, words) {
+  const searchText = (a) => [a.name, a.name_en, syrupName(a, "zh"), a.kind, ...ADDON_GROUP_NAMES[addonGroup(a.kind)]].join(" ");
+  const exact = list.filter(a => words(q).every(w => norm(searchText(a)).includes(w)));
+  if (exact.length) return { found: exact, similar: false };
+  const dist = (a, b) => { const d = [...Array(b.length + 1).keys()];
+    for (let i = 1; i <= a.length; i++) { let prev = d[0]; d[0] = i;
+      for (let j = 1; j <= b.length; j++) { const cur = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; } }
+    return d[b.length]; };
+  const close = (q, w) => q.length < 3 ? w.startsWith(q) : w.startsWith(q.slice(0, 4)) || (w.length >= 4 && q.startsWith(w.slice(0, 4)))
+    || Math.min(dist(q, w.slice(0, q.length + 1)), dist(q, w)) <= (q.length <= 5 ? 1 : 2);
+  return { found: list.filter(a => { const ns = words(searchText(a)); return words(q).every(w => ns.some(n => close(w, n))); }), similar: true };
+}
+function resolve(l) {
+  const item = findItem(l.id); if (!item) return null;
+  const v = item.variants.find(v => v.amount === l.amount && (v.milk || null) === (l.milk || null) && (!l.unit || v.unit === l.unit));
+  if (v) return { item, v };
+  return l.unit === "diameter" ? { item, v: { amount: l.amount, unit: l.unit } } : null;
+}
+function cartLineAvailable(line) {
+  const variant = resolve(line)?.v;
+  return (line.unit !== "diameter" || !!variant) && !cartPreparationChanged(line, variant) && available(line.id, line.flavor, variant);
+}
+function cartPreparationChanged(line, variant) {
+  const ids = omissionIds(line);
+  return (line.noSauce === true && !variant?.removableSauce) || ids.length !== selectedIngredients(variant, line).length;
+}
+function draftVariant(item, draft) {
+  return offeredVariants(item).find(v => v.amount === draft.size && (v.milk || null) === draft.milk) || defVariant(item);
+}
+function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
+  const temperature = drinkTemperature(item.id, selection);
+  const askIce = needsIceAnswer(item.id, temperature);
+  if (askIce && typeof selection.diluteIce !== "boolean") return;
+  const bumble = BUMBLE_SYRUPS.has(item.id), noSyrup = bumble && selection.noSyrup === true;
+  const syrup = bumble && !noSyrup && replacementSyrups().find(a => a.id === selection.syrupId);
+  const line = { id: item.id, amount: v.amount, milk: v.milk || null, flavor: flavor || null, quantity, addons: [...new Set(addons)].sort(),
+    ...(v.unit === "diameter" ? { unit: v.unit, name: item.name } : {}),
+    ...(temperature ? { temperature } : {}),
+    ...(askIce ? { diluteIce: selection.diluteIce } : {}),
+    ...(noSyrup ? { noSyrup: true } : {}),
+    ...(syrup ? { replacementSyrup: { id: syrup.id, name: syrup.name, name_en: syrup.name_en, name_zh: syrup.name_zh } } : {}),
+    noSauce: selection.noSauce === true && !!v.removableSauce,
+    omissions: selectedIngredients(v, selection).map(ingredient => ingredient.id) };
+  const key = lineKey(line);
+  const same = S.cart.find(l => l.quantity + quantity <= 20 && lineKey(l) === key);
+  if (same) same.quantity += quantity; else S.cart.push(line);
+  store.set("cart", S.cart);
+}
+const cartCount = () => S.cart.reduce((a, l) => a + l.quantity, 0);
+const hasCakePreorder = () => S.cart.some(isCakePreorder);
+const variantCartCount = (item, variant, flavor) => S.cart.reduce((count, line) => count + (
+  line.id === item.id && line.amount === variant.amount && (line.milk || null) === (variant.milk || null)
+    && (line.flavor || null) === (flavor || null) ? line.quantity : 0), 0);
+const cartUnits = (quantity) => t(`${quantity} шт.`, `${quantity} ${quantity === 1 ? "item" : "items"}`);
+const NUTRIENTS = ["kcal", "protein", "fat", "carbs"];
+const withoutSauce = (sauceName) => t("Без соуса", "No sauce") + (L(sauceName) ? " · " + L(sauceName) : "");
+function excludedComponents(variant, selection) {
+  const ingredients = selectedIngredients(variant, selection);
+  return selection.noSauce === true && variant?.removableSauce ? [variant.removableSauce, ...ingredients] : ingredients;
+}
+function portionNutrition(variant, excluded) {
+  const base = variant?.nutrition;
+  if (!base || !NUTRIENTS.every(key => Number.isFinite(base[key]))) return null;
+  if (excluded.some(component => !component.nutrition || !NUTRIENTS.every(key => Number.isFinite(component.nutrition[key])))) return null;
+  return Object.fromEntries(NUTRIENTS.map(key => [key, Math.max(0, excluded.reduce((left, component) => left - component.nutrition[key], base[key]))]));
+}
+function cartNutrition() {
+  let incomplete = false, estimate = false, count = 0;
+  const total = { kcal: 0, protein: 0, fat: 0, carbs: 0 };
+  for (const l of S.cart) {
+    const variant = resolve(l)?.v;
+    const excluded = excludedComponents(variant, l);
+    const portion = portionNutrition(variant, excluded);
+    if (!portion) { incomplete = true; continue; }
+    count++;
+    estimate ||= excluded.length > 0;
+    for (const key of NUTRIENTS) total[key] += portion[key] * l.quantity;
+  }
+  if (!count) return null;
+  total.kcal = Math.round(total.kcal);
+  return { total, incomplete, estimate };
+}
+function orderLines() {
+  return S.cart.map(l => {
+    const r = resolve(l); if (!r) return null;
+    const f = r.item.flavors?.find(f => f.id === l.flavor);
+    const omissions = selectedIngredients(r.v, l).map(ingredient => ingredient.id);
+    const preparation = drinkSummary(l, "ru");
+    return { item_id: r.item.id, title: r.item.name.ru, amount: r.v.amount, unit: r.v.unit,
+      milk: r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][0] : null, flavor_id: f?.id || null, flavor: f?.name.ru || null,
+      quantity: l.quantity, price: unitPrice(l, r),
+      ...(l.noSauce === true && r.v.removableSauce ? { no_sauce: true } : {}),
+      ...(omissions.length ? { omissions } : {}),
+      ...(preparation ? { item_comment: preparation } : {}),
+      addons: addonsOf(l).map(a => ({ id: a.id, name: a.name, price: a.price })) };
+  }).filter(Boolean);
+}
+// ── Promotions («−30% на десерты с 20:00») — the server applies the same rule (promo_for in setup.sql) ──
+const promoOn = (p, l) => p.active && p.days.includes((l.getUTCDay() + 6) % 7 + 1) && minuteOf(l) >= mins(p.start_time)
+  && (p.end_time == null || minuteOf(l) < mins(p.end_time)) && (!p.until_date || l.toISOString().slice(0, 10) <= p.until_date);
+function promoFor(item) {
+  const now = local(), cat = itemCategory(item.id);
+  const best = S.promos.filter(p => promoOn(p, now) && !p.targets.includes("-item:" + item.id)
+    && (p.targets.includes("item:" + item.id) || p.targets.includes("cat:" + cat))).sort((a, b) => b.percent - a.percent)[0];
+  if (!best) return null;
+  // A pre-order picked at checkout: only when the promotion is on then too, the same day.
+  const c = S.checkout, at = S.tab === "order" && (isDeliveryCheckout(c) || hasCakePreorder() || c.later || !isOpen()) && c.slot ? new Date(c.slot) : null;
+  return !at || (at.toISOString().slice(0, 10) === now.toISOString().slice(0, 10) && promoOn(best, at)) ? best : null;
+}
+const promoTitle = (p) => S.lang !== "ru" && p.title_en ? p.title_en : p.title;
+function promoHours(p) {
+  const from = shortTime(p.start_time.slice(0, 5)), to = p.end_time && shortTime(p.end_time.slice(0, 5));
+  return p.start_time.startsWith("00:00") ? (to ? t("до ", "until ") + to : t("весь день", "all day")) : to ? `${from}–${to}` : t("с ", "from ") + from;
+}
+
+// ── What is left on the counter: pieces, or 1/24 of a whole for desserts by the slice (1/8 = 3, 1/4 = 6) ──
+const stockOf = (id, flavor, variant) => isCakePreorder(variant) ? null
+  : (flavor && S.stock[id + ":" + flavor]) || S.stock[id] || null;
+const stockUnits = (row, amount) => row.cut ? Math.ceil(24 / Math.max(amount, 1)) : 1;
+/** This many more of a portion are left, counting what is in the cart already. */
+function fits(item, variant, flavor, qty) {
+  const row = stockOf(item.id, flavor, variant); if (!row) return true;
+  const used = S.cart.filter(l => l.id === item.id && stockOf(l.id, l.flavor, resolve(l)?.v) === row)
+    .reduce((s, l) => s + stockUnits(row, l.amount) * l.quantity, 0);
+  return used + stockUnits(row, variant.amount) * qty <= row.left_units;
+}
+/** Cart lines that ask for more than is left. */
+function overStock() {
+  const used = {};
+  return new Set(S.cart.filter(l => { const row = stockOf(l.id, l.flavor, resolve(l)?.v); if (!row) return false;
+    used[row.item_id] = (used[row.item_id] || 0) + stockUnits(row, l.amount) * l.quantity; return used[row.item_id] > row.left_units; }).map(lineKey));
+}
+
+// A sort with its own price (tea: prices row «loose-tea:assam»), else the item's price; sortPrice with the promotion.
+// Plant or lactose-free milk costs extra (settings 'milk_extra', set by the owner); a promotion does not touch it.
+// By size ({"400": {"coconut": 110}}); the first version had one sum per milk ({"coconut": 70}).
+const milkExtraOf = (amount, milk) => !milk || milk === "regular" ? 0
+  : +(S.milkExtra?.[amount]?.[milk] ?? (typeof S.milkExtra?.[milk] === "number" ? S.milkExtra[milk] : 0));
+// The drink's own price on another milk, per size (prices «cappuccino:alt»), typed by the owner; else the general extra.
+const altPrice = (item, v) => v.milk && v.milk !== "regular" ? S.prices[item.id + ":alt"]?.[v.amount] ?? null : null;
+const milkExtra = (v, item) => item && altPrice(item, v) != null ? 0 : milkExtraOf(v.amount, v.milk);
+const basePrice = (item, v, flavor) => isCakePreorder(v) ? cakePreorderPrice(item.id, v, flavor)
+  : altPrice(item, v) ?? (flavor && S.prices[item.id + ":" + flavor]?.[v.amount]) ?? itemPrice(item, v);
+const fullSortPrice = (item, v, flavor) => { const p = basePrice(item, v, flavor); return p == null ? null : p + milkExtra(v, item); };
+const sortPrice = (item, v, flavor) => { const p = basePrice(item, v, flavor), pr = p != null && promoFor(item); return p == null ? null : (pr ? Math.round(p * (100 - pr.percent) / 100) : p) + milkExtra(v, item); };
+/** How much more this milk costs than the regular one for the size shown («+60 ₽» on the chip). */
+function milkDiff(item, amount, milk) {
+  if (!milk || milk === "regular") return 0;
+  const v = item.variants.find(x => x.amount === amount && x.milk === milk), reg = item.variants.find(x => x.amount === amount && (x.milk || "regular") === "regular");
+  const a = v && sortPrice(item, v, null), b = reg && sortPrice(item, reg, null);
+  return a != null && b != null ? a - b : 0;
+}
+function unitPrice(l, r = resolve(l)) { const p = r && sortPrice(r.item, r.v, l.flavor); return p == null ? null : p + addonsOf(l).reduce((s, a) => s + a.price, 0); }
+const cartTotal = () => { const ls = orderLines(); return ls.length && ls.every(l => l.price != null) ? ls.reduce((a, l) => a + l.price * l.quantity, 0) : null; };
+/** The cart before promotions, when there is a discount in it. */
+function cartFullTotal() {
+  let sum = 0;
+  for (const l of S.cart) { const r = resolve(l), p = r && fullSortPrice(r.item, r.v, l.flavor); if (p == null) return null; sum += (p + addonsOf(l).reduce((s, a) => s + a.price, 0)) * l.quantity; }
+  return sum !== cartTotal() ? sum : null;
+}
+
+// ── SBP link with the exact sum (same as AppConfig.paymentLink) ─────────────
+function paymentLink(rubles) {
+  const at = PAYMENT_LINK.indexOf("&crc=");
+  if (!rubles || at < 0) return PAYMENT_LINK;
+  const head = PAYMENT_LINK.slice(0, at).replace(/&(sum|cur)=[^&]*/g, "") + `&sum=${rubles * 100}&cur=RUB`;
+  let crc = 0xFFFF;
+  for (const b of new TextEncoder().encode(head)) {
+    crc ^= b << 8;
+    for (let i = 0; i < 8; i++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xFFFF : (crc << 1) & 0xFFFF;
+  }
+  return head + "&crc=" + crc.toString(16).toUpperCase().padStart(4, "0");
+}
+
+// ── Orders ──────────────────────────────────────────────────────────────────
+function setRef(ref) {
+  if (S.myRef?.id !== ref?.id) { S.myOrder = null; S.pay = null; }
+  S.myRef = ref; store.set("myRef", ref);
+}
+let orderHistoryFlight, orderStatusFlight;
+function refreshMyOrders() {
+  const id = S.session?.id, generation = sessionManager.generation;
+  if (!id) return Promise.resolve();
+  if (orderHistoryFlight?.generation === generation) return orderHistoryFlight.promise;
+  const load = async () => {
+    const tk = await token();
+    if (!tk || generation !== sessionManager.generation) return;
+    const rows = await boundedRequest(signal => api(`/rest/v1/orders?select=*&user_id=eq.${encodeURIComponent(id)}&order=created_at.desc&limit=30`,
+      { token: tk, signal }));
+    if (!Array.isArray(rows) || generation !== sessionManager.generation) return;
+    S.history = rows;
+    // The current order: a delivery waiting for payment first, then the newest open one (also from another device).
+    if (!S.myRef || (S.myOrder && !isCurrent(S.myOrder))) {
+      const next = S.history.find(deliveryDue) || S.history.find(o => !FINISHED.includes(o.status) && isCurrent(o));
+      if (next) { setRef({ id: next.id, token: next.token }); S.myOrder = next; } else if (S.myRef) { setRef(null); S.myOrder = null; }
+    }
+  };
+  const promise = load().catch(() => {}).finally(() => {
+    if (orderHistoryFlight?.promise === promise) orderHistoryFlight = null;
+  });
+  orderHistoryFlight = { generation, promise };
+  return promise;
+}
+async function refreshMyOrder() {
+  if (!S.myRef) await refreshMyOrders();
+  const ref = S.myRef, generation = sessionManager.generation;
+  if (!ref) return;
+  if (orderStatusFlight?.ref === ref && orderStatusFlight.generation === generation) return orderStatusFlight.promise;
+  const load = async () => {
+    const rows = await boundedRequest(signal => rpc("order_status", { p_id: ref.id, p_token: ref.token }, undefined, signal));
+    if (!Array.isArray(rows) || S.myRef !== ref || generation !== sessionManager.generation) return;
+    if (rows[0] && isCurrent(rows[0])) S.myOrder = rows[0];
+    else { setRef(null); S.myOrder = null; await refreshMyOrders(); }
+  };
+  const promise = load().catch(() => {}).finally(() => {
+    if (orderStatusFlight?.promise === promise) orderStatusFlight = null;
+  });
+  orderStatusFlight = { ref, generation, promise };
+  return promise;
+}
+const deliveryDue = (o) => !!o?.delivery_address && o.delivery_fee > 0 && !o.delivery_paid && !o.delivery_paid_claimed
+  && !["unpaid", "cancelled", "rejected", "no_show"].includes(o.status);
+/** Still worth showing: an open order of today or later, or one finished in the last 30 minutes (not yesterday's forgotten one). */
+function isCurrent(o) {
+  const stale = Date.now() - 30 * 6e4;
+  if (FINISHED.includes(o.status)) return Date.parse(o.updated_at || o.created_at) > stale;
+  if (o.status === "unpaid") return Date.parse(o.created_at) > stale;
+  const day = (d) => { const l = local(d); l.setUTCHours(0, 0, 0, 0); return l.getTime(); };
+  return day(new Date(o.pickup_at || o.created_at)) >= day(new Date());
+}
+const awaitsPrepay = (o) => o.status === "accepted" && o.prepay && !o.paid;
+const kitchenAt = (o) => o.pickup_at ? Date.parse(o.pickup_at) - KITCHEN_LEAD_MINUTES * 6e4 : null;
+const scheduled = (o) => o.status === "accepted" && !awaitsPrepay(o) && kitchenAt(o) > Date.now();
+const waitingForStaff = (o) => o.pilot_checkout && o.status === "new";
+const isEarlySbp = (o) => o?.pilot_checkout && o.payment === "sbp";
+const canPayEarly = (o) => isEarlySbp(o) && o.status === "unpaid" && o.total > 0 && isCurrent(o);
+const canCancel = (o) => o.status === "unpaid" || (waitingForStaff(o) && !isEarlySbp(o));
+function statusText(o) {
+  if (o.delivery_address && o.status === "ready") return t("Заказ готов к доставке", "Ready for delivery");
+  if (o.delivery_address && o.status === "done") return t("Заказ передан курьеру", "Handed to the courier");
+  return waitingForStaff(o) && !isEarlySbp(o) ? t("Ждёт подтверждения бариста", "Awaiting confirmation by the barista")
+    : STATUS[o.status][S.lang === "ru" ? 0 : 1];
+}
+async function guestAction(action, items) {
+  const ref = S.myRef;
+  if (!ref) return;
+  const generation = sessionManager.generation;
+  const authenticated = S.myOrder?.pilot_checkout;
+  const auth = authenticated ? await token() : undefined;
+  if (generation !== sessionManager.generation) return;
+  if (authenticated && !auth) throw Object.assign(new Error(), { code: S.session ? "auth_unavailable" : "login_required" });
+  await rpc("guest_update", { p_id: ref.id, p_token: ref.token, p_action: action, ...(items ? { p_items: items } : {}) }, auth);
+  await refreshMyOrder();
+}
+
+// ── Rendering ───────────────────────────────────────────────────────────────
+const $app = document.getElementById("app");
+let pageScrollBeforeSheet = null;
+function syncPageScroll(overlay, currentScroll) {
+  if (overlay && pageScrollBeforeSheet == null) {
+    pageScrollBeforeSheet = currentScroll;
+    Object.assign(document.body.style, { position: "fixed", top: `-${currentScroll}px`, left: "0", right: "0", overflow: "hidden" });
+  } else if (!overlay && pageScrollBeforeSheet != null) {
+    const returnTo = pageScrollBeforeSheet;
+    pageScrollBeforeSheet = null;
+    Object.assign(document.body.style, { position: "", top: "", left: "", right: "", overflow: "" });
+    window.scrollTo(0, returnTo);
+  } else if (!overlay && !window.morphdom) window.scrollTo(0, currentScroll);
+}
+
+let detailTrigger = null;
+function openItemDetail(id, trigger = null, record = true) {
+  const item = findItem(id);
+  if (!item || item.hidden) return;
+  detailTrigger = trigger;
+  S.item = { id };
+  if (record && window.history.state?.dadItem !== id) window.history.pushState({ ...window.history.state, dadItem: id }, "");
+  render();
+  document.getElementById("sheet")?.scrollTo(0, 0);
+  document.querySelector('#sheet [data-act="close"]')?.focus({ preventScroll: true });
+}
+
+function dismissItemDetail() {
+  const id = S.item?.id;
+  finishItemPinch();
+  S.item = null;
+  S.extras = null;
+  render();
+  const trigger = detailTrigger?.isConnected ? detailTrigger
+    : id && [...$app.querySelectorAll("[data-item]")].find(button => button.dataset.item === id);
+  trigger?.focus?.({ preventScroll: true });
+  detailTrigger = null;
+}
+
+function closeItemDetail() {
+  if (S.item && window.history.state?.dadItem === S.item.id) window.history.back();
+  else dismissItemDetail();
+}
+
+let itemPinch = null;
+function fingerPair(touches, rect) {
+  const a = touches[0], b = touches[1];
+  return { distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+    x: (a.clientX + b.clientX - rect.width) / 2 - rect.left,
+    y: (a.clientY + b.clientY - rect.height) / 2 - rect.top };
+}
+
+$app.addEventListener("touchstart", event => {
+  if (event.touches.length !== 2) { finishItemPinch(); return; }
+  const wrapper = event.target.closest("#item-photo");
+  if (!wrapper || !Array.from(event.touches).every(touch => wrapper.contains(touch.target))) return;
+  const image = wrapper.querySelector("img");
+  if (!image?.naturalWidth) return;
+  const start = fingerPair(event.touches, wrapper.getBoundingClientRect());
+  if (start.distance < 1) return;
+  itemPinch = { wrapper, image, source: image.src, start };
+  image.style.transition = "none";
+  if (event.cancelable) event.preventDefault();
+}, { passive: false });
+$app.addEventListener("touchmove", event => {
+  if (!itemPinch || event.touches.length !== 2) return;
+  const { wrapper, image, source, start } = itemPinch;
+  if (!wrapper.isConnected || !image.isConnected || image.src !== source) { finishItemPinch(); return; }
+  if (event.cancelable) event.preventDefault();
+  const rect = wrapper.getBoundingClientRect();
+  const point = fingerPair(event.touches, rect);
+  const scale = Math.min(4, Math.max(1, point.distance / start.distance));
+  const xLimit = rect.width * (scale - 1) / 2, yLimit = rect.height * (scale - 1) / 2;
+  const x = Math.min(xLimit, Math.max(-xLimit, point.x - start.x * scale));
+  const y = Math.min(yLimit, Math.max(-yLimit, point.y - start.y * scale));
+  image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+}, { passive: false });
+$app.addEventListener("touchend", finishItemPinch);
+$app.addEventListener("touchcancel", finishItemPinch);
+
+function finishItemPinch() {
+  if (!itemPinch) return;
+  const { image } = itemPinch;
+  itemPinch = null;
+  image.style.removeProperty("transition");
+  image.style.removeProperty("transform");
+}
+
+window.addEventListener("popstate", event => {
+  const id = event.state?.dadItem;
+  if (id && S.item?.id !== id) openItemDetail(id, null, false);
+  else if (!id && S.item) dismissItemDetail();
+});
+
+function syncPromoPhoto(image) {
+  const hasPhoto = image.complete && image.naturalWidth > 0;
+  image.closest(".news-card, .promo-sheet")?.classList.toggle("without-promo-photo", !hasPhoto);
+}
+function syncDishPhoto(image) {
+  image.toggleAttribute("data-loaded", image.complete && image.naturalWidth > 0);
+}
+
+const failedDishPhotos = new WeakMap();
+function onPhotoEvent(event) {
+  const image = event.target;
+  if (!(image instanceof HTMLImageElement)) return;
+  if (image.hasAttribute("data-promo-photo")) syncPromoPhoto(image);
+  else if (image.dataset.dishPhoto) {
+    syncDishPhoto(image);
+    if (event.type !== "error") return;
+    const sources = JSON.parse(image.dataset.dishPhoto);
+    const failed = failedDishPhotos.get(image) || new Set();
+    failed.add(image.currentSrc || image.src);
+    failedDishPhotos.set(image, failed);
+    const next = sources.find(source => !failed.has(new URL(source, document.baseURI).href));
+    if (next) {
+      image.removeAttribute("srcset");
+      image.src = next;
+    } else image.remove();
+  }
+}
+$app.addEventListener("load", onPhotoEvent, true);
+$app.addEventListener("error", onPhotoEvent, true);
+const ICONS = {
+  menu: '<path d="M8.1 13.34l2.83-2.83L3.91 3.5a4 4 0 000 5.66l4.19 4.18zm6.78-1.81c1.53.71 3.68.21 5.27-1.38 1.91-1.91 2.28-4.65.81-6.12-1.46-1.46-4.2-1.1-6.12.81-1.59 1.59-2.09 3.74-1.38 5.27L3.7 19.87l1.41 1.41L12 14.41l6.88 6.88 1.41-1.41L13.41 13l1.47-1.47z"/>',
+  order: '<path d="M18 6h-2c0-2.21-1.79-4-4-4S8 3.79 8 6H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6-2c1.1 0 2 .9 2 2h-4c0-1.1.9-2 2-2zm6 16H6V8h2v2c0 .55.45 1 1 1s1-.45 1-1V8h4v2c0 .55.45 1 1 1s1-.45 1-1V8h2v12z"/>',
+  account: '<path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>',
+};
+function tabs() {
+  const n = cartCount();
+  const b = (id, label) => {
+    const count = id === "order" && n;
+    const accessibleLabel = count ? ` aria-label="${label}. ${t("В корзине", "In cart")} ${cartUnits(count)}"` : "";
+    return `<button class="${S.tab === id ? "on" : ""}" data-tab="${id}"${accessibleLabel}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[id]}</svg>${label}${count ? `<span class="count" aria-hidden="true">${count}</span>` : ""}</button>`;
+  };
+  return `<nav class="tabs">${b("menu", t("Меню", "Menu"))}${b("order", t("Заказ", "Order"))}${b("account", t("Аккаунт", "Account"))}</nav>`;
+}
+function dishPhoto(cls, candidates, { alt = "", lazy = true, srcset = "", id = "" } = {}) {
+  const sources = [...new Set(candidates.filter(Boolean))];
+  const image = sources.length ? `<img src="${esc(sources[0])}" data-dish-photo="${esc(JSON.stringify(sources))}"
+    alt="${esc(alt)}" ${lazy ? 'loading="lazy"' : ""} decoding="async"${srcset}>` : "";
+  return `<div class="${cls} photo-frame"${id ? ` id="${id}"` : ""}>${image}<span aria-hidden="true">DAD</span></div>`;
+}
+
+function thumb(id, card = false) {
+  const small = thumbUrl(id);
+  const full = photoUrl(id);
+  // Menu cards on a big screen take the full photo; the small copy is for the phone list.
+  const srcset = card && full ? ` srcset="${esc(small)} 320w, ${esc(full)} 1200w" sizes="(min-width: 700px) 300px, 106px"` : "";
+  return dishPhoto("thumb", [small, full], { srcset });
+}
+function newsThumb(id) {
+  const override = id + ":news";
+  return dishPhoto("news-photo", [photoUrl(override), thumbUrl(override), photoUrl(id), thumbUrl(id)]);
+}
+function menuPrice(item, v, ok) {
+  // Sorts with their own price: always «от» the cheapest, «от 450 ₽».
+  const sortPrices = (item.flavors || []).map(f => sortPrice(item, v, f.id)).filter(x => x != null);
+  const from = sortPrices.length > 0 && (item.flavors || []).some(f => S.prices[item.id + ":" + f.id]?.[v.amount] != null);
+  // Several sizes at different prices (Американо 0,2 / 0,3): «от» the cheapest. Cakes keep «1/4 … целиком …».
+  const sizePrices = isCut(item) ? [] : [...new Set(item.variants.filter(x => (x.milk || "regular") === "regular").map(x => x.amount))]
+    .map(a => sortPrice(item, item.variants.find(x => x.amount === a && (x.milk || "regular") === "regular"), null)).filter(x => x != null);
+  const bySize = !from && new Set(sizePrices).size > 1;
+  const p = from ? Math.min(...sortPrices) : bySize ? Math.min(...sizePrices) : sortPrice(item, v, null);
+  const promo = ok && p != null ? promoFor(item) : null;
+  const fullP = promo ? (from ? Math.min(...(item.flavors || []).map(f => fullSortPrice(item, v, f.id)).filter(x => x != null)) : fullSortPrice(item, v, null)) : null;
+  return { p, promo, fullP, from: from || bySize };
+}
+
+function priceLabel(amount, from) {
+  return `<span class="price-amount">${esc((from ? t("от ", "from ") : "") + price(amount))}</span>`;
+}
+
+function shortItemDescription(item) {
+  const description = L(item.description) || "";
+  return (description.match(/^.*?[.!?。](\s|$)/)?.[0] ?? description).trim();
+}
+
+const newLabel = () => t("НОВИНКА", "NEW", "新品");
+const dealLabel = () => t("АКЦИЯ", "OFFER", "优惠");
+const promoCopy = (post, field) => {
+  const value = S.lang !== "ru" && post.translations?.[S.lang]?.[field];
+  return typeof value === "string" && value.trim() ? value : post[field];
+};
+const dealTag = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5h5.25l5.75 5.75-5.25 5.25L2.5 7.75z"/><circle cx="5.5" cy="5.5" r=".8"/></svg>';
+
+function newsCard({ target, image, title, summary, cost, offer = false }) {
+  return `<button class="news-card${offer ? " without-promo-photo" : ""}" ${target}>
+    <div class="news-image" aria-hidden="true">${image}</div>
+    <span class="news-caption"><span class="news-kicker"><span class="news-kind">${offer ? dealTag + dealLabel() : newLabel()}</span>
+      ${cost ? `<span class="news-price">${cost}</span>` : ""}</span><span class="news-title">${productText(title)}</span>
+      ${summary ? `<span class="news-summary">${productText(summary)}</span>` : ""}</span></button>`;
+}
+
+function renderNewsRail() {
+  if (!S.freshItems.length && !S.promoPosts.length) return "";
+  const deals = S.promoPosts.map(post => {
+    const image = promoPhotoUrl(post.image_path);
+    return newsCard({ target: `data-promo-post="${esc(post.id)}"`,
+      image: image ? `<img class="news-photo" src="${esc(image)}" data-promo-photo alt="" decoding="async">` : "",
+      offer: true, title: promoCopy(post, "title"), summary: promoCopy(post, "summary") });
+  });
+  const arrivals = S.freshItems.map(item => {
+    const { p, from } = menuPrice(item, defVariant(item), itemAvailable(item));
+    const cost = p == null ? t("Цена на кассе", "Price at the counter") : priceLabel(p, from);
+    return newsCard({ target: `data-item="${esc(item.id)}"`, image: newsThumb(item.id),
+      title: L(item.name), summary: shortItemDescription(item), cost });
+  });
+  return `<section class="news-rail" id="news-rail" aria-label="${t("Акции и новинки", "Offers and new items", "优惠和新品")}">${deals.join("")}${arrivals.join("")}</section>`;
+}
+
+function renderPromoPost(id) {
+  const post = S.promoPosts.find(value => value.id === id);
+  if (!post) return "";
+  const image = promoPhotoUrl(post.image_path);
+  return `<section class="sheet promo-sheet without-promo-photo" id="promo-sheet" role="dialog" aria-modal="true" aria-labelledby="promo-post-title">
+    <button class="close" data-act="close-promo-post" aria-label="${t("Назад", "Back")}">←</button>
+    ${image ? `<img class="hero" src="${esc(image)}" data-promo-photo alt="" decoding="async">` : ""}
+    <article class="body stack">
+      <div><div class="news-kind">${dealTag}${dealLabel()}</div><h3 id="promo-post-title" class="item-copy item-title" tabindex="-1">${productText(promoCopy(post, "title"))}</h3></div>
+      <p class="item-copy promo-description">${productText(promoCopy(post, "description"))}</p>
+    </article></section>`;
+}
+
+function closePromoPost() {
+  const id = S.promoPostId;
+  S.promoPostId = null;
+  render();
+  Array.from(document.querySelectorAll("[data-promo-post]")).find(el => el.dataset.promoPost === id)?.focus({ preventScroll: true });
+}
+
+function itemRow(item) {
+  const v = defVariant(item), ok = itemAvailable(item);
+  const { p, promo, fullP, from } = menuPrice(item, v, ok);
+  const sizes = isCut(item) ? offeredVariants(item).filter(v => v.unit === "cut").map(v => cutText(v.amount)).join(" · ")
+    : [...new Set(item.variants.map(v => v.amount))].join(" / ") + " " + unit(v.unit);
+  const whole = isCut(item) ? item.variants.find(v => v.amount === 1) : null, wp = whole ? sortPrice(item, whole, null) : null;
+  const meta = v.unit === "pc" ? "" : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
+  const short = shortItemDescription(item);
+  const fresh = S.freshItems.includes(item);
+  return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, true)}
+    <div class="row-content"><div class="info">${fresh ? `<span class="badge">${newLabel()}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
+      ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
+    ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${priceLabel(p, from)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
+}
+function topBar(right = "") {
+  return `<div class="top"><button class="lang left" data-act="lang">${S.lang.toUpperCase()}</button><div class="brand"><div class="logo">DAD</div><small>dreams and dreamers</small></div><div class="right">${right}</div></div>`;
+}
+
+function renderMenu() {
+  if (!S.menu) return `<div class="page">${topBar()}<div class="empty"><div class="logo big">DAD</div></div></div>`;
+  const q = S.query.trim().toLowerCase();
+  const search = `<label class="search"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+    <input id="q" type="search" enterkeyhint="search" placeholder="${t("Поиск по меню", "Search the menu")}" value="${esc(S.query)}">
+    ${S.query ? `<button class="icon-btn" data-act="clear" aria-label="${t("Очистить", "Clear")}">✕</button>` : ""}</label>`;
+  let body;
+  if (q) {
+    const seen = new Set();
+    const found = allItems(S.menu).filter(i => !seen.has(i.id) && seen.add(i.id) &&
+      [i.name.ru, i.name.en, i.name.zh].some(n => n && n.toLowerCase().includes(q)));
+    body = `<p class="note" style="margin:12px 0 4px">${t("Найдено:", "Found:")} ${found.length}</p><div class="items">${found.map(itemRow).join("")}</div>` +
+      (found.length ? "" : `<div class="empty"><b>${t("Ничего не найдено", "Nothing found")}</b></div>`);
+  } else {
+    const section = S.menu.sections.find(s => s.id === S.section) || S.menu.sections[0];
+    body = `<h1>${t("Меню", "Menu")}</h1><p class="sub">${t("Азиатская кондитерская и кофейня", "Asian patisserie & coffee")}</p>
+      <p id="menu-hours" class="status ${isOpen() ? "" : "closed"}">${hoursStatus()}</p>
+      <p class="status">${cafeLinks()}</p>
+      ${renderNewsRail()}
+      <div class="sections">${S.menu.sections.map(s => `<button class="${s.id === section.id ? "on" : ""}" data-section="${s.id}">${esc(L(s.title))}</button>`).join("")}</div>
+      <div class="chips">${section.categories.filter(c => c.items.length).map(c => `<button class="chip" data-cat="${c.id}">${esc(L(c.title))}</button>`).join("")}</div>
+      ${section.categories.filter(c => c.items.length).map(c => `<div class="heading" id="cat-${c.id}"><h2 class="word-label">${productText(L(c.title))}</h2><span>${t("Ккал / Б / Ж / У", "Kcal / P / F / C")}</span></div><div class="items">${c.items.map(itemRow).join("")}</div>`).join("")}
+      ${installHint()}
+      <footer>${t("КБЖУ рассчитаны по техкартам; при аллергии уточните состав у бариста.", "Nutrition is calculated from recipe cards; if you have an allergy, please check with the barista.")}</footer>`;
+  }
+  return `<div class="page wide">${topBar()}${search}${body}</div>`;
+}
+
+function installHint() {
+  const standalone = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  if (standalone || !ios || store.get("hintClosed", false)) return "";
+  return `<div class="install"><b>${t("Установите DAD на iPhone", "Install DAD on your iPhone")}</b>
+    ${t("Нажмите «Поделиться» ⬆︎ внизу Safari, затем «На экран „Домой“». Приложение появится рядом с остальными.",
+      "Tap Share ⬆︎ at the bottom of Safari, then “Add to Home Screen”. DAD appears next to your other apps.")}
+    <div><button class="link" data-act="hint">${t("Понятно", "Got it")}</button></div></div>`;
+}
+
+function renderCustomization(variant, selection) {
+  const selected = omissionIds(selection);
+  const sauce = variant.removableSauce;
+  const ingredients = eligibleIngredients(variant);
+  const options = [
+    sauce ? `<button class="chip ${selection.noSauce === true ? "on" : ""}" data-item-sauce="true"
+      aria-pressed="${selection.noSauce === true}">${productText(withoutSauce(sauce.name))}</button>` : "",
+    ...ingredients.map(ingredient => {
+      const on = selected.includes(ingredient.id);
+      return `<button class="chip ${on ? "on" : ""}" data-omit="${esc(ingredient.id)}" aria-pressed="${on}">
+        ${productText(L(ingredient.name))}</button>`;
+    }),
+  ].join("");
+  if (!options) return "";
+  const optionsLabel = t("Убрать из порции", "Remove from this serving");
+  return `<div class="customization">
+    <span class="order-item-note">${optionsLabel}</span><div class="wrap" role="group" aria-label="${optionsLabel}">${options}</div>
+  </div>`;
+}
+
+function renderCakeChoices(item, variants, st) {
+  const regular = variants.filter(v => v.unit === "cut");
+  const preorders = variants.filter(isCakePreorder);
+  const standardDiameter = item.variants.some(isCakePreorder);
+  const chip = (variant, label) => {
+    const selected = variant.amount === st.size;
+    const fitsFlavor = flavor => available(item.id, flavor, variant) && fits(item, variant, flavor, 1);
+    const enabled = !st.flavor && item.flavors?.length ? item.flavors.some(f => fitsFlavor(f.id)) : fitsFlavor(st.flavor);
+    return `<button class="chip ${selected ? "on" : ""}" data-size="${variant.amount}" aria-pressed="${selected}" ${enabled ? "" : "disabled"}>${label}</button>`;
+  };
+  return `<div class="cake-choice"><div class="label">${t("Порция", "Portion")}</div>
+    <div class="wrap">${regular.map(v => {
+      const label = cutText(v.amount);
+      const diameter = standardDiameter && v.amount === 1 ? ` · ${diameterText(14)}` : "";
+      return chip(v, label[0].toUpperCase() + label.slice(1) + diameter);
+    }).join("")}</div>
+  </div>${preorders.length ? `<div class="cake-preorder" role="group" aria-label="${t("Диаметры по предзаказу", "Pre-order diameters")}">
+    <h4>${t("Другие диаметры по предзаказу", "More sizes for pre-order")}</h4>
+    <p class="note">${t("Забрать можно не раньше чем через 2 дня. Выберите дату и время при оформлении.", "Pickup is available in 2 days at the earliest. Choose a date and time at checkout.")}</p>
+    <div class="wrap">${preorders.map(v => chip(v, diameterText(v.amount))).join("")}</div>
+  </div>` : ""}`;
+}
+
+function renderDrinkChoices(id, selection, temperature, askIce) {
+  const chip = (data, value, label, active) => `<button class="chip ${active ? "on" : ""}"
+    data-${data}="${value}" aria-pressed="${active}">${label}</button>`;
+  const included = BUMBLE_SYRUPS.get(id);
+  const replacement = included && selection.syrupId && replacementSyrups().find(syrup => syrup.id === selection.syrupId);
+  const syrupText = included && t(`Сироп включён в стоимость · ${L(included)}`, `Syrup included in the price · ${L(included)}`, `价格已含糖浆 · ${L(included)}`);
+  const chosenSyrup = selection.noSyrup ? L(NO_SYRUP_NAME)
+    : replacement ? addonName(replacement) + t(" · бесплатно", " · free", " · 免费") : t("Изменить сироп", "Change syrup", "更换糖浆");
+  return `${temperature ? `<div class="drink-choice" role="group" aria-labelledby="drink-temp-label">
+    <div class="label" id="drink-temp-label">${t("Температура", "Temperature", "温度")}</div><div class="wrap">
+    ${["hot", "cold"].map(value => chip("drink-temp", value, L(DRINK_TEMPERATURE_NAMES[value]), temperature === value)).join("")}</div></div>` : ""}
+    ${askIce ? `<div class="drink-choice" role="group" aria-labelledby="drink-ice-label">
+      <div class="label" id="drink-ice-label">${t("Разбавить льдом?", "Dilute with ice?", "要加冰稀释吗？")}</div><div class="wrap">
+      ${chip("drink-ice", "yes", t("Да", "Yes", "是"), selection.diluteIce === true)}
+      ${chip("drink-ice", "no", t("Нет", "No", "否"), selection.diluteIce === false)}</div></div>` : ""}
+    ${included ? `<div class="drink-choice"><div class="label" id="drink-syrup-label">${syrupText}</div>
+      <button class="btn line word-btn word-label" id="drink-syrup" data-act="syrup-open" aria-haspopup="dialog"
+        aria-labelledby="drink-syrup-label drink-syrup">${productText(chosenSyrup)}</button></div>` : ""}`;
+}
+
+function renderItem() {
+  const item = S.item && findItem(S.item.id);
+  if (!item) return "";
+  const st = S.item;
+  const variants = offeredVariants(item), sizes = [...new Set(variants.map(v => v.amount))];
+  const milks = [...new Set(item.variants.map(v => v.milk).filter(Boolean))];
+  st.size ??= defVariant(item).amount; st.milk ??= defVariant(item).milk || null; st.qty ??= 1;
+  if (!sizes.includes(st.size)) st.size = defVariant(item).amount;
+  // No flavor at first: the photo of all of them shows until the guest picks one.
+  st.flavor ??= null;
+  const v = draftVariant(item, st);
+  const inCart = variantCartCount(item, v, st.flavor);
+  const excluded = excludedComponents(v, st);
+  const nutrition = portionNutrition(v, excluded);
+  const chosenExtra = addonsFor(item).filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
+  const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null;
+  const isAvailable = available(item.id, st.flavor, v);
+  const p = sortPrice(item, v, st.flavor) == null ? null : sortPrice(item, v, st.flavor) + chosenExtra;
+  const temperature = drinkTemperature(item.id, st);
+  const askIce = needsIceAnswer(item.id, temperature);
+  const waitingOnIce = askIce && typeof st.diluteIce !== "boolean";
+  const ok = isAvailable && enough && (!item.flavors?.length || st.flavor) && !waitingOnIce;
+  const allSortPrices = (item.flavors || []).map(f => sortPrice(item, v, f.id)), showSortPrices = new Set(allSortPrices.filter(x => x != null)).size > 1;
+  const groups = [...new Set((item.flavors || []).map(f => JSON.stringify(f.group || null)))].map(g => JSON.parse(g));
+  const al = (list) => list.map(a => ALLERGENS[a][S.lang === "ru" ? 0 : 1].toLowerCase()).join(", ");
+  // Each flavor can have its own photo (photo id "<item>:<flavor>"); the item's photo until it is uploaded.
+  const flavorPhoto = st.flavor && item.id + ":" + st.flavor;
+  const photoSources = [photoUrl(flavorPhoto), thumbUrl(flavorPhoto), photoUrl(item.id), thumbUrl(item.id)];
+  return `<div class="sheet${inCart ? " has-cart-summary" : ""}" id="sheet"><button class="close" data-act="close" aria-label="${t("Назад", "Back")}">←</button>
+    ${dishPhoto("item-photo hero", photoSources, { id: "item-photo", alt: L(item.name), lazy: false })}
+    <div class="body stack">
+      <div><h3 class="item-copy item-title">${productText(L(item.name).replace(/(^|\s)([авиксоу]) +(?=[\p{L}\p{N}])/giu, "$1$2\u00A0"))}</h3>${S.lang === "ru" ? `<div class="muted item-copy item-subtitle">${productText(item.name.en)}</div>` : ""}
+        ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
+        ${promo ? `<div class="warn" style="font-weight:800;margin-top:8px"><span class="pct">−${promo.percent}%</span> ${esc(promoTitle(promo))} · ${promoHours(promo)}</div>` : ""}
+        ${item.description ? `<p class="item-copy item-description">${productText(L(item.description))}</p>` : ""}
+        ${addonsFor(item).length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(addonsFor(item)).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
+        ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
+      ${isCut(item) ? renderCakeChoices(item, variants, st)
+        : sizes.length > 1 ? `<div class="label">${t("Объём", "Size")}</div><div class="wrap">${sizes.map(s => `<button class="chip ${s === st.size ? "on" : ""}" data-size="${s}">${s} ${unit(item.variants[0].unit)}</button>`).join("")}</div>` : ""}
+      ${renderDrinkChoices(item.id, st, temperature, askIce)}
+      ${addonsFor(item).length ? `<div class="label">${t("Добавки", "Add-ons")}</div>
+        ${(st.addons || []).length ? `<div class="wrap">${addonsFor(item).filter(a => st.addons.includes(a.id)).map(a =>
+          `<button class="chip on" data-unextra="${esc(a.id)}">${esc(addonName(a))}${a.price ? " +" + price(a.price) : ""} ✕</button>`).join("")}</div>` : ""}
+        <button class="btn line" data-act="extras-open">${(st.addons || []).length ? t("Изменить добавки", "Change add-ons") : t("Выбрать добавки", "Choose add-ons")}</button>` : ""}
+      ${milks.length > 1 ? `<div class="label">${t("Молоко", "Milk")}</div><div class="wrap">${milks.map(m => `<button class="chip ${m === st.milk ? "on" : ""}" data-milk="${m}">${MILKS[m][S.lang === "ru" ? 0 : 1]}${milkDiff(item, st.size, m) > 0 ? " +" + price(milkDiff(item, st.size, m)) : ""}</button>`).join("")}</div>` : ""}
+      ${item.flavors ? `<div class="label">${item.choice ? esc(L(item.choice)) : groups.some(Boolean) ? t("Сорт", "Tea") : t("Вкус", "Flavor")}</div>${groups.map(g =>
+        (g ? `<div class="muted small" style="font-weight:700">${esc(L(g))}</div>` : "") + `<div class="wrap">${item.flavors.filter(f => JSON.stringify(f.group || null) === JSON.stringify(g)).map(f => {
+          const sp = showSortPrices ? sortPrice(item, v, f.id) : null;
+          return `<button class="chip word-chip word-label ${f.id === st.flavor ? "on" : ""}" data-flavor="${esc(f.id)}" ${available(item.id, f.id, v) ? "" : "disabled"}>${productText(L(f.name))}${sp != null ? " · " + price(sp) : ""}</button>`; }).join("")}</div>`).join("")}` : ""}
+      ${renderCustomization(v, st)}
+      ${nutrition ? `<div class="label">${t("Пищевая ценность", "Nutrition")}</div><div class="table">
+        <div><span>${t("На порцию", "Per serving")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
+        ${!excluded.length && v.per100 ? `<div><span>${t("На 100 г", "Per 100 g")}</span><b>${kbju(v.per100)}</b></div>` : ""}</div>
+        <div class="note">${t("Ккал / Б / Ж / У", "Kcal / P / F / C")}</div>`
+        : excluded.length ? `<p class="note">${t("КБЖУ для этого состава пока нет", "Nutrition for these options is unavailable")}</p>` : ""}
+      <div class="label">${t("Аллергены", "Allergens")}</div>
+      <div style="font-size:14px">${v.allergens?.length ? `<b>${t("Содержит:", "Contains:")}</b> ${al(v.allergens)}` : ""}
+        ${v.mayContain?.length ? `<div><b>${t("Может содержать:", "May contain:")}</b> ${al(v.mayContain)}</div>` : ""}
+        ${!v.allergens?.length && !v.mayContain?.length ? t("Основные аллергены по техкарте не указаны", "No major allergens are listed on the recipe card") : ""}</div>
+      <p class="note">${t("При аллергии уточните состав и риск контакта у бариста.", "If you have an allergy, ask the barista about ingredients and the risk of cross-contact.")}</p>
+    </div>
+    <div class="bar"><div class="item-cart-summary"><span id="item-cart-count" role="status" aria-atomic="true">${inCart
+      ? `${t("В корзине", "In cart")} · ${cartUnits(inCart)}` : ""}</span>${inCart
+      ? `<button data-tab="order">${t("К корзине", "Go to cart")}</button>` : ""}</div>
+      <div class="in"><div class="qty"><button data-act="minus">−</button><span>${st.qty}</span><button data-act="plus">+</button></div>
+      <button class="btn" id="item-add" data-act="add" ${ok ? "" : "disabled"}>${item.flavors && !st.flavor ? (item.choice ? t("Выберите ", "Choose a ") + esc(L(item.choice).toLowerCase()) : groups.some(Boolean) ? t("Выберите сорт", "Choose a tea") : t("Выберите вкус", "Choose a flavor"))
+        : !isAvailable ? t("Нет в наличии", "Out of stock") : !enough ? t("Уменьшите количество", "Reduce quantity")
+          : waitingOnIce ? t("Выберите, нужен ли лёд", "Choose whether to add ice", "请选择是否加冰")
+          : (isCakePreorder(v) ? t("В предзаказ", "Add to pre-order") : inCart ? t("Добавить ещё", "Add more") : t("В заказ", "Add to order")) + (p != null ? " · " + price(p * st.qty) : "")}</button></div></div>
+  </div>`;
+}
+
+/**
+ * Sign-in for everybody (phone or login), registration by phone, and a new password when it is forgotten.
+ * Registration and password recovery use the phone confirmed by the Telegram bot.
+ */
+function accountForm() {
+  const a = S.account, signingIn = a.mode === "signin";
+  const fields = signingIn || Boolean(S.bot && a.checked);
+  const ok = signingIn || (fields && a.password.length >= 6 && (a.mode !== "register" || a.name.trim()));
+  return `<div class="stack">
+    <div class="wrap"><button class="chip ${a.mode === "signin" ? "on" : ""}" data-act="signin-mode">${t("Вход", "Sign in")}</button>
+      <button class="chip ${a.mode === "register" ? "on" : ""}" data-act="register-mode">${t("Регистрация", "Register")}</button></div>
+    ${signingIn ? `<input class="field" id="a-phone" autocapitalize="off" autocomplete="username" placeholder="${t("Телефон или логин", "Phone or login")}" value="${esc(a.phone)}">`
+      : !S.bot ? `<p class="note warn">${t("Подтверждение номера через Telegram сейчас недоступно. Попробуйте чуть позже.", "Phone verification through Telegram is unavailable. Please try again later.")}</p>`
+      : !a.checked ? `<div style="font-weight:600;font-size:14px">${a.mode === "reset" ? t("Чтобы задать новый пароль, подтвердите номер в Telegram: бот DAD попросит поделиться номером.", "To set a new password, confirm your phone in Telegram: the DAD bot asks you to share it.")
+          : t("Подтвердите номер в Telegram: бот DAD попросит поделиться номером — это одно нажатие.", "Confirm your phone in Telegram: the DAD bot asks you to share it — one tap.")}</div>
+        <button class="btn" data-act="telegram">${a.code ? t("Открыть Telegram ещё раз", "Open Telegram again") : t("Подтвердить в Telegram", "Confirm in Telegram")}</button>
+        ${a.code ? `<div class="note">${t("Ждём подтверждения… Нажмите в боте «Поделиться номером» и вернитесь сюда.", "Waiting… Tap “Share phone number” in the bot and come back here.")}</div>` : ""}`
+      : `<div style="font-weight:700">✓ ${t("Номер подтверждён:", "Phone confirmed:")} ${esc(phoneText(a.checked))}</div>`}
+    ${a.mode === "register" && fields ? `<input class="field" id="a-name" autocomplete="given-name" placeholder="${t("Имя", "Name")}" value="${esc(a.name)}">` : ""}
+    ${fields ? `<input class="field" id="a-pass" type="password" autocomplete="${a.mode === "signin" ? "current-password" : "new-password"}" placeholder="${a.mode === "reset" ? t("Новый пароль (от 6 символов)", "New password (6+ characters)") : t("Пароль (от 6 символов)", "Password (6+ characters)")}" value="${esc(a.password)}">` : ""}
+    ${a.error ? `<div class="warn small" style="font-weight:600">${esc(a.error)}</div>` : ""}
+    ${fields ? `<button class="btn" data-act="auth" ${ok && !a.busy ? "" : "disabled"}>${a.busy ? "…" : a.mode === "signin" ? t("Войти", "Sign in") : a.mode === "register" ? t("Создать аккаунт", "Create account") : t("Сохранить пароль и войти", "Save password and sign in")}</button>` : ""}
+    ${a.mode === "signin" && S.bot ? `<a class="btn line" href="https://t.me/${esc(S.bot)}?start=reset" target="_blank" rel="noopener">${t("Забыли пароль?", "Forgot the password?")}</a>
+      <div class="note">${t("Откроется Telegram: бот DAD попросит поделиться номером и написать новый пароль. Потом войдите здесь с новым паролем.",
+        "Telegram opens: the DAD bot asks you to share your phone and type the new password. Then sign in here with it.")}</div>` : ""}
+  </div>`;
+}
+
+function renderAccount() {
+  const phone = guestPhone();
+  // A staff login (root…) signed in here: the way to the admin screens.
+  if (S.session && (S.role || !phone)) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
+    <div class="stack" style="margin-top:16px"><div style="font-weight:600">${S.role ? t("Вы вошли как сотрудник", "Signed in as staff")
+      : t("Вы вошли", "Signed in")}: ${esc(S.session.email?.replace("@dad.cafe", "") || S.session.name)}</div>
+      ${S.role ? `<a class="btn" href="admin.html">${t("Открыть админку", "Open the admin")}</a>`
+        : `<button class="btn line" data-act="staff-check">${t("Проверить доступ сотрудника", "Check staff access")}</button>`}
+      <button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button></div></div>`;
+  if (!phone) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1><div style="margin-top:16px">${accountForm()}</div>${renderDessertPush()}</div>`;
+  return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
+    <div class="table" style="margin-top:16px"><div><span>${t("Телефон", "Phone")}</span><b>${esc(phoneText(phone))}</b></div>
+      <div><span>${t("Имя", "Name")}</span><b>${esc(S.session.name)}</b></div></div>
+    <button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button>
+    ${renderDessertPush()}
+    <div class="heading"><h2>${t("Мои заказы", "My orders")}</h2></div>
+    ${S.history.length ? S.history.map(o => {
+      const when = local(new Date(o.pickup_at || o.created_at));
+      const bad = FINISHED.includes(o.status) && o.status !== "done";
+      return `<div class="row"><div class="info"><span class="name">№${o.number} · ${dayName(when)}, ${hhmm(when)}</span>
+        <span class="meta">${esc(o.items.map(l => l.quantity + "× " + l.title).join(", "))}</span>
+        <span class="small ${bad ? "warn" : ""}" style="font-weight:600">${statusText(o)}</span></div>
+        ${o.total != null ? `<span class="price">${price(o.total)}</span>` : ""}</div>`;
+    }).join("") : `<p class="note">${t("Здесь появятся ваши заказы со всех устройств", "Your orders from every device show up here")}</p>`}
+  </div>`;
+}
+
+function dessertPushNeedsHomeScreen() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent || "")
+    || (/Mac/.test(navigator.platform || "") && navigator.maxTouchPoints > 1);
+  return ios && !navigator.standalone && !matchMedia("(display-mode: standalone)").matches;
+}
+function supportsDessertPush() {
+  return window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window
+    && !dessertPushNeedsHomeScreen();
+}
+function renderDessertPush() {
+  const heading = t("Уведомления о новинках", "New dessert notifications");
+  if (dessertPushNeedsHomeScreen()) {
+    const tip = t("Добавьте DAD на экран «Домой». Затем откройте DAD с экрана «Домой» и включите уведомления в аккаунте.",
+      "Add DAD to your Home Screen. Then open it from the Home Screen and turn on notifications in Account.");
+    return `<section class="dessert-push stack"><div class="heading"><h2>${heading}</h2></div><p class="note">${tip}</p></section>`;
+  }
+  if (!supportsDessertPush()) return "";
+  const p = S.dessertPush;
+  const denied = Notification.permission === "denied" && !p.subscription;
+  const ready = p.registration && (p.key || p.subscription);
+  const action = p.subscription ? t("Отключить уведомления", "Turn off notifications")
+    : ready ? t("Включить уведомления", "Turn on notifications") : p.issue ? t("Повторить", "Try again") : "…";
+  const message = denied ? t("Разрешите уведомления DAD в настройках устройства.", "Allow notifications from DAD in your device settings.")
+    : {
+        unavailable: t("Уведомления пока недоступны.", "Notifications are temporarily unavailable."),
+        subscribe: t("Не удалось включить уведомления. Попробуйте ещё раз.", "Could not turn on notifications. Try again."),
+        unsubscribe: t("Не удалось отключить уведомления. Попробуйте ещё раз.", "Could not turn off notifications. Try again."),
+        localOnly: t("Уведомления на этом устройстве отключены.", "Notifications are off on this device."),
+      }[p.issue];
+  return `<section class="dessert-push stack"><div class="heading"><h2>${heading}</h2></div>
+    ${message ? `<p class="note" role="status">${message}</p>` : ""}
+    <button class="btn line" data-act="dessert-push" ${p.busy || denied || (!ready && !p.issue) ? "disabled" : ""}>${p.busy ? "…" : action}</button></section>`;
+}
+function updateDessertPush() {
+  const section = document.querySelector(".dessert-push");
+  if (section) section.outerHTML = renderDessertPush();
+}
+function vapidKey(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{87}$/.test(value)) return null;
+  const bytes = Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/") + "="), char => char.charCodeAt(0));
+  return bytes.length === 65 && bytes[0] === 4 ? bytes : null;
+}
+async function prepareDessertPush() {
+  const p = S.dessertPush;
+  if (!supportsDessertPush() || p.busy || (S.session && !guestPhone())) return;
+  p.busy = true; p.issue = null; updateDessertPush();
+  try {
+    const [registration, key] = await Promise.all([
+      navigator.serviceWorker.register("dessert-sw.js", { scope: "./" }),
+      rpc("dessert_web_push_key", {}).catch(() => null),
+    ]);
+    const ready = registration.active ? registration : await navigator.serviceWorker.ready;
+    if (registration.scope !== ready.scope) throw new Error("Invalid push scope");
+    p.registration = ready;
+    p.subscription = await ready.pushManager.getSubscription();
+    p.key = vapidKey(key);
+    if (!p.key && !p.subscription) p.issue = "unavailable";
+  } catch {
+    p.issue = "unavailable";
+  }
+  p.busy = false; updateDessertPush();
+}
+async function toggleDessertPush() {
+  const p = S.dessertPush;
+  if (!supportsDessertPush() || p.busy) return;
+  if (!p.registration || (!p.key && !p.subscription)) return prepareDessertPush();
+  const active = p.subscription;
+  p.busy = true; p.issue = null; updateDessertPush();
+  try {
+    if (active) {
+      const { endpoint, keys } = active.toJSON();
+      const removed = await rpc("unregister_dessert_web_push", { p_endpoint: endpoint, p_auth: keys?.auth }).catch(() => false);
+      if (!await active.unsubscribe() && await p.registration.pushManager.getSubscription()) throw new Error("Unsubscribe failed");
+      p.subscription = null;
+      if (removed !== true) p.issue = "localOnly";
+    } else {
+      // The browser prompt must be started by this click, especially on iOS.
+      const subscription = await p.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: p.key });
+      try {
+        const { endpoint, keys } = subscription.toJSON();
+        if (!endpoint || !keys?.p256dh || !keys.auth) throw new Error("Missing subscription fields");
+        const registered = await rpc("register_dessert_web_push", { p_endpoint: endpoint, p_p256dh: keys.p256dh, p_auth: keys.auth });
+        if (registered !== true) throw new Error("Registration failed");
+        p.subscription = subscription;
+      } catch (error) {
+        await subscription.unsubscribe().catch(() => false);
+        throw error;
+      }
+    }
+  } catch {
+    p.issue = active ? "unsubscribe" : "subscribe";
+  }
+  p.busy = false; updateDessertPush();
+}
+async function openDessertFromPush(id) {
+  if (!S.bundled) { S.dessertPush.pendingItem = id; return; }
+  if (safeItemId(id) && !findItem(id)) { await loadServer(); merge(); }
+  const item = safeItemId(id) && findItem(id);
+  S.promoPostId = null;
+  S.extras = null;
+  if (item && !item.hidden) openItemDetail(id);
+  else { S.tab = "menu"; S.pay = null; dismissItemDetail(); }
+}
+
+/** The guest's open orders (today and later), the current one included. */
+function openOrders() {
+  const list = S.history.filter(o => !FINISHED.includes(o.status) && isCurrent(o) && o.token);
+  return S.myOrder && !list.some(o => o.id === S.myOrder.id) ? [S.myOrder, ...list] : list;
+}
+function renderFulfillment() {
+  const c = S.checkout;
+  const fulfillment = [
+    ["dinein", t("В зале", "Dine in")], ["pickup", t("Самовывоз", "Pickup")], ["delivery", t("Доставка", "Delivery")],
+  ];
+  return `<div style="margin:12px 0"><div class="label">${t("Как получить заказ", "How to get your order")}</div>
+    <div class="wrap" role="group" aria-label="${t("Получение заказа", "Fulfillment method")}">${fulfillment.map(([mode, label]) =>
+      `<button class="chip ${c.fulfillment === mode ? "on" : ""}" data-act="${mode}-mode" aria-pressed="${c.fulfillment === mode}" ${c.busy ? "disabled" : ""}>${label}</button>`
+    ).join("")}</div></div>`;
+}
+function renderCart() {
+  // A placed order never blocks the next one: with something in the cart the cart comes first, the open orders are
+  // cards above it; with an empty cart the current order is shown, with «Дозаказать».
+  if (S.myRef && (!S.cart.length || S.viewing)) {
+    const open = openOrders();
+    return `<div class="page">${topBar()}
+      ${open.length > 1 ? `<div class="wrap" style="margin-top:8px">${open.map(o => `<button class="chip ${o.id === S.myOrder?.id ? "on" : ""}" data-open="${o.id}">№${o.number}</button>`).join("")}</div>` : ""}
+      ${renderStatus()}
+      ${!S.myOrder ? "" : `<div class="stack" style="margin-top:20px">${S.cart.length ? `<button class="btn" data-act="tocart">${t("Вернуться к корзине", "Back to the cart")}</button>`
+        : `<button class="btn line" data-tab="menu">${t("Дозаказать", "Order more")}</button>`}</div>`}</div>`;
+  }
+  const cards = openOrders().map(o => `<button class="ordercard" data-open="${o.id}"><span><b>${t("Заказ", "Order")} №${o.number}</b>
+    <small class="${o.status === "unpaid" || deliveryDue(o) ? "warn" : "muted"}">${[o.status === "unpaid" ? t("Ждёт оплаты", "Awaiting payment") : scheduled(o) ? t("Предзаказ принят", "Pre-order accepted") : statusText(o),
+      o.pickup_at ? pickupText(o.pickup_at) : null].filter(Boolean).join(" · ")}</small></span><span>›</span></button>`).join("");
+  if (!S.cart.length) return `<div class="page">${topBar()}<h1>${t("Мой заказ", "My order")}</h1>
+    <div class="empty"><div class="logo big">DAD</div><b>${t("Заказ пуст", "Your order is empty")}</b><p>${t("Добавьте позиции из меню", "Add something from the menu")}</p></div></div>`;
+  const total = cartTotal();
+  const over = overStock();
+  const lines = S.cart.map((l, i) => {
+    const r = resolve(l);
+    if (!r) return l.unit === "diameter" ? `<div class="row"><div class="info"><span class="name word-label">${productText(L(l.name) || t("Торт", "Cake"))}</span>
+      <span class="out">${diameterText(l.amount)} · ${t("Размер недоступен", "Size unavailable")}</span></div>
+      <button class="link" data-remove-diameter="${i}">${t("Убрать", "Remove")}</button></div>` : "";
+    const f = r.item.flavors?.find(f => f.id === l.flavor);
+    const p = unitPrice(l, r), extras = addonsOf(l);
+    const preparation = drinkSummary(l);
+    const details = [r.v.unit === "cut" ? cutText(r.v.amount) : isCakePreorder(r.v) ? diameterText(r.v.amount) + t(" · предзаказ", " · pre-order") : r.v.unit !== "pc" ? r.v.amount + " " + unit(r.v.unit) : null, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
+    const ok = available(l.id, l.flavor, r.v);
+    const removed = excludedComponents(r.v, l).map(component => L(component.name)).filter(Boolean);
+    return `<div class="row cart-line">${thumb(l.id)}<div class="row-content"><div class="info"><span class="name word-label">${productText(L(r.item.name))}</span><span class="meta word-label">${productText(details)}</span>
+      ${preparation ? `<span class="drink-notes">${productText(preparation)}</span>` : ""}
+      ${extras.length ? `<span class="meta word-label" style="color:var(--blue);font-weight:600">+ ${productText(extras.map(a => addonName(a).toLowerCase()).join(", "))}</span>` : ""}
+      ${renderRemovedIngredients(removed)}
+      ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
+      ${ok ? (over.has(lineKey(l)) ? `<span class="out">${t("Уменьшите количество", "Reduce quantity")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
+      <div class="cart-actions">${p != null ? `<span class="price">${price(p * l.quantity)}</span>` : ""}
+      <div class="qty" style="height:36px"><button data-dec="${i}" style="height:34px;width:34px">−</button><span>${l.quantity}</span><button data-inc="${i}" style="height:34px;width:34px">+</button></div></div></div></div>`;
+  }).join("");
+  const nutrition = cartNutrition();
+  const nutritionText = nutrition ? `<p class="note">${t("КБЖУ заказа", "Order nutrition")}${nutrition.incomplete ? t(" (частично)", " (partial)") : ""} · ${nutrition.estimate ? "≈ " : ""}${esc(kbju(nutrition.total))}</p>` : "";
+  return `<div class="page">${topBar(`<button class="link warn" data-act="empty">${t("Очистить", "Clear")}</button>`)}<h1>${t("Мой заказ", "My order")}</h1>
+    ${renderFulfillment()}${cards}${lines}${nutritionText}<div class="total"><span>${t("К оплате", "To pay")}</span><b>${cartFullTotal() != null ? `<s class="muted" style="font-size:.7em">${price(cartFullTotal())}</s>` : ""}<span>${total != null ? price(total) : "—"}</span></b></div>${renderCheckout()}</div>`;
+}
+
+function checkoutSchedule(c) {
+  const delivery = isDeliveryCheckout(c);
+  const cakePreorder = hasCakePreorder();
+  const asap = !delivery && !cakePreorder && isOpen();
+  const pre = c.later || !asap;
+  const days = cakePreorder ? CAKE_PREORDER_DAYS : delivery ? DELIVERY_DAYS : PREORDER_DAYS;
+  const all = pre ? slots(days, cakePreorder ? CAKE_PREORDER_LEAD_MINUTES : PREORDER_LEAD_MINUTES) : [];
+  const day = Math.max(0, Math.min(c.day, all.length - 1));
+  const slot = all[day]?.find(time => time.getTime() === c.slot);
+  return { asap, pre, all, day, slot, cakePreorder };
+}
+
+function renderDeliveryAddress(address) {
+  const picker = S.streetPicker;
+  const suggestions = picker.open ? matchingDeliveryStreets() : [];
+  return `<div class="label">${t("Адрес доставки", "Delivery address")}</div>
+    <div class="note">${t("Город", "City")} · ${t(DELIVERY_CITY, "Vladivostok")}</div>
+    <div class="delivery-field" id="street-picker">
+      <label for="c-street">${t("Улица", "Street")}</label>
+      <input class="field" id="c-street" role="combobox" aria-autocomplete="list" aria-controls="delivery-streets"
+        aria-expanded="${suggestions.length > 0}" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="120" required
+        value="${esc(address.street)}">
+      <div id="delivery-streets" class="street-options" role="listbox" aria-label="${t("Подсказки улиц", "Street suggestions")}"
+        ${suggestions.length ? "" : "hidden"}>${suggestions.map((name, i) => `<button type="button" role="option" tabindex="-1" id="delivery-street-${i}"
+          aria-selected="${i === picker.index}" data-delivery-street="${esc(name)}">${esc(name)}</button>`).join("")}</div>
+    </div>
+    <div class="delivery-parts">
+      <div class="delivery-field"><label for="c-house">${t("Дом", "Building")}</label>
+        <input class="field" id="c-house" autocomplete="off" maxlength="40" required value="${esc(address.house)}"></div>
+      <div class="delivery-field"><label for="c-apartment">${t("Квартира (необязательно)", "Flat (optional)")}</label>
+        <input class="field" id="c-apartment" autocomplete="off" maxlength="30" value="${esc(address.apartment)}"></div>
+    </div>
+    <div class="delivery-field"><label for="c-details">${t("Подъезд, этаж и другие детали (необязательно)", "Entrance, floor and other details (optional)")}</label>
+      <textarea class="field" id="c-details" rows="2" maxlength="${DELIVERY_ADDRESS_MAX}">${esc(address.details)}</textarea></div>`;
+}
+
+function renderCheckout() {
+  const c = S.checkout;
+  const heading = `<div class="heading"><h2>${t("Оформление", "Checkout")}</h2></div>`;
+  const delivery = isDeliveryCheckout(c);
+  const paused = S.paused ? `<p class="note warn">${delivery
+    ? t("Доставка временно недоступна. Приём заказов на паузе.", "Delivery is temporarily unavailable while orders are paused.")
+    : t("Приём заказов временно приостановлен.", "Orders are temporarily paused.")}</p>` : "";
+  if (!guestPhone()) return heading + paused + `${delivery && !S.paused
+    ? `<p class="note">${t("После входа укажите адрес и время. Когда заказ будет готов, бариста согласует стоимость доставки.", "Sign in to enter the address and time. Once the order is ready, a barista will confirm the delivery fee.")}</p>`
+    : ""}
+    <p style="font-weight:600;font-size:14px">${t("Войдите или зарегистрируйтесь по номеру телефона. При регистрации понадобится подтверждение в Telegram.", "Sign in or register with your phone number. New accounts require verification in Telegram.")}</p>${accountForm()}`;
+  if (S.paused) return heading + paused;
+  const { asap, pre, all, day, slot, cakePreorder } = checkoutSchedule(c);
+  const byQr = delivery || c.sbpEarlyAccess;
+  const address = delivery ? deliveryAddressText(c.address) : "";
+  const preparationChanged = S.cart.some(l => cartPreparationChanged(l, resolve(l)?.v));
+  const blocked = S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0;
+  const total = cartTotal();
+  const reason = preparationChanged ? t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")
+    : blocked ? t("Уберите позиции, которых нет в наличии, или уменьшите количество.", "Remove the items that are out of stock or reduce them.")
+    : total == null ? t("У некоторых позиций пока нет цены — такой заказ можно сделать на кассе.", "Some items have no price yet — please order them at the counter.")
+    : byQr && total <= 0 ? (delivery ? t("Для доставки нужна корзина с положительной суммой.", "Delivery requires a positive order total.")
+      : t("Для заказа с нулевой суммой выберите оплату на кассе.", "Choose payment at the counter for an order with a zero total."))
+    : pre && !all.length ? t("Нет свободного времени для предзаказа.", "No pre-order times available.")
+    : deliveryAddressTooLong(address) ? t("Сократите адрес и детали доставки до 200 символов.", "Shorten the address and delivery details to 200 characters.") : null;
+  const ok = !reason && c.name.trim() && (!pre || slot) && (!delivery || address);
+  return `${heading}<div class="stack" style="margin-top:12px">
+    <input class="field" id="c-name" placeholder="${t("Ваше имя", "Your name")}" value="${esc(c.name)}">
+    <div class="note">${t("Телефон", "Phone")}: ${esc(phoneText(guestPhone()))} · ${t("бариста позвонит, если с заказом что-то не так", "the barista calls if something is wrong")}</div>
+    <textarea class="field" id="c-comment" rows="2" placeholder="${t("Комментарий (необязательно)", "Comment (optional)")}">${esc(c.comment)}</textarea>
+    ${asap || delivery || cakePreorder ? "" : `<div class="warn small" style="font-weight:600">${t("Сейчас мы закрыты — можно оформить предзаказ ко времени.", "We are closed now — you can pre-order for a later time.")} ${hoursStatus()}</div>`}
+    ${delivery ? `${renderDeliveryAddress(c.address)}
+      <div class="label">${t("К какому времени приготовить", "When to have it ready")}</div>`
+      : cakePreorder ? "" : `<div class="wrap">${asap ? `<button class="chip ${pre ? "" : "on"}" data-act="asap">${t("Как можно скорее", "As soon as possible")}</button>` : ""}<button class="chip ${pre ? "on" : ""}" data-act="later">${t("Ко времени", "For a time")}</button></div>`}
+    ${cakePreorder ? `<div class="note">${t("Торты диаметром 18 и 25 см готовим не менее 2 дней. Выберите дату и время предзаказа для всего заказа.", "Cakes with a diameter of 18 or 25 cm need at least 2 days. Choose a pre-order date and time for the whole order.")}</div>` : ""}
+    ${all.length ? `<div class="wrap">${all.map((list, i) => `<button class="chip ${i === day ? "on" : ""}" data-day="${i}">${dayName(list[0])}</button>`).join("")}</div>
+      <div class="chips" style="position:static;padding-top:0">${all[day].map(s => `<button class="chip ${slot === s ? "on" : ""}" data-slot="${s.getTime()}">${hhmm(s)}</button>`).join("")}</div>` : ""}
+    ${delivery ? `<div class="note">${t("Доставка Яндекс Go. Сначала оплатите заказ по QR. Когда заказ будет готов, бариста позвонит и согласует стоимость доставки. Доставка оплачивается отдельно после согласования.",
+      "Yandex Go delivery. First pay for the order by QR. Once the order is ready, the barista calls to agree on the delivery fee. You pay for delivery separately after confirmation.")}</div>`
+      : `<div class="label">${t("Оплата на кассе", "Pay at the counter")}</div>
+    <div class="wrap">${["card", "cash"].map(p => {
+      const selected = !c.sbpEarlyAccess && c.payment === p;
+      return `<button class="chip ${selected ? "on" : ""}" data-pay="${p}" aria-pressed="${selected}">${PAYMENTS[p][S.lang === "ru" ? 0 : 1]}</button>`;
+    }).join("")}</div>
+    <div class="wrap"><button class="chip ${c.sbpEarlyAccess ? "on" : ""}" data-pay="sbp" aria-pressed="${c.sbpEarlyAccess}">${t("СБП по QR · ранний доступ", "SBP by QR · early access")}</button></div>`}
+    ${c.error ? `<div class="warn small" style="font-weight:600">${esc(c.error)}</div>` : ""}
+    <button class="btn" data-act="place" ${ok && !c.busy ? "" : "disabled"}>${c.busy ? "…" : byQr ? t("Перейти к оплате по QR", "Continue to QR payment") : pre ? t("Оформить предзаказ", "Place pre-order") : t("Отправить заказ", "Place order")}</button>
+    <div class="note ${reason ? "warn" : ""}">${reason || (delivery && !address ? t("Укажите улицу и дом.", "Enter the street and building.")
+      : pre && !slot ? t("Выберите время, к которому приготовить заказ.", "Choose when to have the order ready.")
+      : byQr ? t("После оплаты нажмите «Я оплатил». Бариста проверит поступление перед принятием заказа.", "Once you have paid, tap “I have paid”. The barista checks the payment before accepting the order.")
+      : t("Оплатите заказ на кассе при получении.", "Pay at the counter when you pick up."))}</div>
+  </div>`;
+}
+
+function renderRemovedIngredients(names) {
+  if (!names.length) return "";
+  return `<span class="order-item-note removed-ingredients">${t("Убрано:", "Removed:")} ${names.map(name => `<s>${productText(name)}</s>`).join(", ")}</span>`;
+}
+
+function orderItemNotes(line) {
+  const removed = Array.isArray(line.omission_names) ? line.omission_names.map(L).filter(Boolean) : [];
+  if (line.no_sauce === true) removed.unshift(L(line.sauce_name) || t("Соус", "Sauce"));
+  const legacyNote = typeof line.item_comment === "string" ? line.item_comment.trim() : "";
+  return renderRemovedIngredients(removed) + (legacyNote ? `<span class="order-item-note">${esc(legacyNote)}</span>` : "");
+}
+
+function renderStatus() {
+  const o = S.myOrder;
+  if (!o) return `<div class="empty"><div class="logo big">DAD</div><p>…</p></div>`;
+  const title = awaitsPrepay(o) ? t("Оплатите заказ — готовить начнём после оплаты", "Please pay — we start cooking once it is paid")
+    : scheduled(o) ? t("Предзаказ принят", "Pre-order accepted") : statusText(o);
+  const alarming = ["waiting", "rejected", "cancelled", "no_show"].includes(o.status) || awaitsPrepay(o);
+  const reached = o.status === "unpaid" ? null : scheduled(o) || awaitsPrepay(o) ? 0 : { new: 0, waiting: 0, accepted: 1, ready: 2, done: 2 }[o.status];
+  const steps = reached == null ? "" : `<div class="steps">${[t("Отправлен", "Sent"), t("Готовится", "Preparing"), t("Готов", "Ready")].map((s, i) => `<div class="${i <= reached ? "on" : ""}"><i></i>${s}</div>`).join("")}</div>`;
+  let actions = "";
+  if (o.status === "waiting") actions = renderResolve(o);
+  else if (o.status === "unpaid") {
+    // Pay first: the order reaches the barista only after «Я оплатил».
+    actions = isEarlySbp(o) && !canPayEarly(o)
+      ? `<div class="note warn">${t("Оплата недоступна. Если деньги уже отправлены, обратитесь к бариста.", "Payment is unavailable. If you already paid, contact the barista.")}</div>`
+      : `<button class="btn" data-act="pay">${t("Оплатить по QR", "Pay by QR")}${o.total != null ? " · " + price(o.total) : ""}</button>
+      <button class="btn line" data-act="paid">${t("Я оплатил", "I have paid")}</button>
+      <button class="btn line" data-act="cancel">${t("Отменить заказ", "Cancel order")}</button>
+      <div class="note center">${t("Неоплаченный заказ отменится сам через 30 минут.", "An unpaid order is cancelled by itself after 30 minutes.")}</div>`;
+  } else if (["new", "accepted", "ready"].includes(o.status)) {
+    actions = o.paid ? `<div class="center" style="font-weight:700">✓ ${t("Оплачено", "Paid")}</div>`
+      : ["card", "cash"].includes(o.payment) ? `<div class="center" style="font-weight:700">${t("Оплата на кассе при получении", "Pay at the counter when you pick up")}</div>`
+      : o.paid_claimed ? `<div class="center" style="font-weight:700">${t("Вы отметили оплату. Бариста проверит поступление.", "You marked the order as paid. The barista will check the payment.")}</div>`
+      : o.status !== "new" ? `<button class="btn" data-act="pay">${t("Оплатить по QR", "Pay by QR")}</button><button class="btn line" data-act="paid">${t("Я оплатил", "I have paid")}</button>` : "";
+    if (canCancel(o)) actions += `<button class="btn line" data-act="cancel">${t("Отменить заказ", "Cancel order")}</button>`;
+  } else actions = `<button class="btn" data-act="neworder">${t("Новый заказ", "New order")}</button>`;
+  return `<div class="stack order-status"><div class="order-status-header">
+    <div class="label muted">${t("Заказ", "Order")}</div>
+    <div class="num">№${o.number}</div>
+    <div class="order-status-title ${alarming ? "warn" : ""}">${title}</div>
+    ${o.pilot_checkout && !o.delivery_address && typeof o.takeaway === "boolean"
+      ? `<div class="order-status-time">${o.takeaway ? t("Самовывоз", "Pickup") : t("В зале", "Dine in")}</div>` : ""}
+    ${o.pickup_at ? `<div class="order-status-time">${t("Ко времени", "Ready by")} · ${pickupText(o.pickup_at)}</div>` : ""}
+    </div>
+    ${steps}
+    ${o.status === "waiting" ? "" : `<div class="order-items">${o.items.map(l => `<div class="order-item">
+      <span class="order-item-name word-label"><span class="whole-word">${l.quantity} ×</span> ${productText(l.title)}${l.unit === "cut" ? " · " + esc(cutText(l.amount)) : l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}${l.flavor ? " · " + productText(l.flavor) : ""}${l.addons?.length ? " + " + productText(l.addons.map(a => a.name.toLowerCase()).join(", ")) : ""}
+        ${orderItemNotes(l)}</span>
+      ${l.price != null ? `<span class="order-item-price">${price(l.price * l.quantity)}</span>` : ""}</div>`).join("")}
+      <div class="order-item order-item-total"><span class="order-item-name muted">${PAYMENTS[o.payment || "sbp"][S.lang === "ru" ? 0 : 1]}</span><b class="order-item-price">${o.total != null ? price(o.total) : ""}</b></div></div>`}
+    ${o.delivery_address ? renderDelivery(o) : ""}
+    ${actions}</div>${S.pay ? renderPay() : ""}`;
+}
+
+/** Delivery: the address, then the price the barista set after the call and «Оплатить доставку». */
+function renderDelivery(o) {
+  const fee = o.delivery_fee;
+  const state = fee == null ? (FINISHED.includes(o.status) ? "" : `<div class="note">${t("Когда заказ будет готов, бариста позвонит и согласует стоимость доставки.", "Once the order is ready, the barista will call to agree on the delivery fee.")}</div>`)
+    : o.delivery_paid ? `<div style="font-weight:700">✓ ${t("Доставка оплачена", "Delivery paid")} · ${price(fee)}</div>`
+    : o.delivery_paid_claimed ? `<div style="font-weight:700">✓ ${t("Вы оплатили доставку — бариста проверит", "You paid for delivery — the barista checks it")}</div>`
+    : deliveryDue(o) ? `<button class="btn" data-act="paydelivery">${t("Оплатить доставку", "Pay for delivery")} · ${price(fee)}</button>
+       <button class="btn line" data-act="deliverypaid">${t("Я оплатил доставку", "I have paid for delivery")}</button>` : "";
+  return `<div class="stack" style="border:1.5px solid var(--blue);border-radius:14px;padding:12px">
+    <div style="font-weight:700">🚚 ${t("Доставка Яндекс Go", "Yandex Go delivery")}</div><div class="word-label">${productText(o.delivery_address)}</div>${state}</div>`;
+}
+
+/** The only question the guest is ever asked: a replacement for what ran out, or go on without it. */
+function renderResolve(o) {
+  S.choice ||= {};
+  const earlySbp = isEarlySbp(o);
+  const refundOnly = earlySbp && o.items.every(line => line.missing) && !Object.values(S.choice).some(Boolean);
+  const alts = (line) => {
+    const cat = S.menu.sections.flatMap(s => s.categories).find(c => c.id !== "new" && c.items.some(i => i.id === line.item_id));
+    return (cat?.items || []).filter(i => i.id !== line.item_id && !i.flavors && itemAvailable(i)).slice(0, 8);
+  };
+  const lineText = l => `<span class="whole-word">${l.quantity} ×</span> ${productText(l.title)}${l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}`;
+  return `<div class="stack">${o.items.map((l, i) => l.missing ? `<div class="card"><b class="warn word-label" style="text-decoration:line-through">${lineText(l)}</b>${orderItemNotes(l)}
+      <div class="small">${t("Закончилось. Заменить на:", "Ran out. Replace with:")}</div>
+      <div class="wrap"><button class="chip ${S.choice[i] ? "" : "on"}" data-choice="${i}|">${t("Без замены", "No replacement")}</button>
+      ${alts(l).map(a => `<button class="chip word-chip word-label ${S.choice[i] === a.id ? "on" : ""}" data-choice="${i}|${a.id}">${productText(L(a.name))}</button>`).join("")}</div></div>`
+    : `<div class="word-label">${lineText(l)} ✓${orderItemNotes(l)}</div>`).join("")}
+    ${refundOnly
+      ? `<div class="note">${t("Выберите замену или свяжитесь с кофейней для возврата.", "Choose a replacement or contact the café for a refund.")} ${cafeLinks()}</div>`
+      : `<button class="btn" data-act="resolve">${t("Готово — на кухню", "Done — send to the kitchen")}</button>
+         <div class="note">${t("Если замена дешевле или без замены, разницу вернут при выдаче.", "If the replacement costs less, or you skip it, the difference is refunded at pickup.")}</div>`}
+    ${earlySbp && !refundOnly ? `<div class="note">${t("Для отмены оплаченного заказа обратитесь к бариста.", "Contact the barista to cancel an order after paying.")}</div>` : ""}
+    ${earlySbp ? "" : `<button class="btn line" data-act="cancel">${t("Отменить заказ", "Cancel order")}</button>`}</div>`;
+}
+
+function renderPay() {
+  // S.pay is the sum to pay: the order, or the delivery the barista priced after the call.
+  const total = typeof S.pay === "number" ? S.pay : S.myOrder?.total;
+  const link = paymentLink(total);
+  return `<div class="sheet"><button class="close" data-act="closepay">←</button><div class="body stack" style="padding-top:72px">
+    <h3 class="center">${t("Оплата по QR", "Pay by QR")}</h3>
+    ${total != null ? `<div class="num" style="font-size:44px">${price(total)}</div>` : ""}
+    <div id="qr" class="qr" data-link="${esc(link)}"></div>
+    <a class="btn" href="${esc(link)}">${t("Открыть в приложении банка", "Open in the bank app")}</a>
+    ${total != null ? `<button class="btn line" data-act="copysum">${t("Скопировать сумму", "Copy the amount")} ${total}</button>
+      <div class="note">${t("Сумма передаётся в банк вместе с QR. Если банк попросит ввести её сам — вставьте скопированную.", "The amount is passed to the bank with the QR. If your bank asks for it, paste the copied amount.")}</div>` : ""}
+    ${typeof S.pay === "number"
+      ? `<button class="btn line" data-act="deliverypaid">${t("Я оплатил доставку", "I have paid for delivery")}</button>`
+      : S.pay === true && isEarlySbp(S.myOrder)
+      ? `<button class="btn line" data-act="paid">${t("Я оплатил", "I have paid")}</button>
+        <div class="note">${t("Бариста проверит поступление. Оплатите заказ один раз.", "The barista will check the payment. Pay for the order once.")}</div>`
+      : `<div class="note">${t("После оплаты вернитесь к заказу и нажмите «Я оплатил».", "After paying, come back and tap “I have paid”.")}</div>`}</div></div>`;
+}
+
+function render() {
+  if (S.pay === true && isEarlySbp(S.myOrder) && !canPayEarly(S.myOrder)) S.pay = null;
+  if (typeof S.pay === "number" && (!deliveryDue(S.myOrder) || S.myOrder.delivery_fee !== S.pay)) S.pay = null;
+  const keepScroll = window.scrollY;
+  const sheetScroll = document.getElementById("sheet")?.scrollTop;
+  const promoScroll = document.getElementById("promo-sheet")?.scrollTop;
+  const newsScroll = document.getElementById("news-rail")?.scrollLeft;
+  const categoryScroll = document.querySelector(".page > .chips")?.scrollLeft;
+  const focus = document.activeElement?.id, caret = document.activeElement?.selectionStart;
+  let html = S.tab === "order" ? renderCart() : S.tab === "account" ? renderAccount() : renderMenu();
+  html += tabs() + (S.item ? renderItem() : "") + (S.item && S.extras ? renderExtras() : "") + (S.promoPostId ? renderPromoPost(S.promoPostId) : "");
+  if (window.morphdom) {
+    // Only what changed is touched: the field being typed in keeps its keyboard (digits stay digits on iPhone),
+    // photos are not loaded again and the QR stays drawn.
+    const next = document.createElement("div"); next.id = "app"; next.innerHTML = html;
+    morphdom($app, next, { onBeforeElUpdated: (from, to) =>
+      !(from === document.activeElement && ["INPUT", "TEXTAREA"].includes(from.tagName)) &&
+      !(from.dataset.dishPhoto && from.dataset.dishPhoto === to.dataset.dishPhoto
+        && from.alt === to.alt && from.complete && from.naturalWidth > 0) &&
+      !(from.id === "qr" && from.dataset.link === to.dataset.link) && !from.isEqualNode(to) });
+  } else {
+    $app.innerHTML = html;
+    if (focus) { const el = document.getElementById(focus); if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(caret, caret); } catch {} } }
+    const sheet = document.getElementById("sheet");
+    if (sheet && sheetScroll != null) sheet.scrollTop = sheetScroll;
+    const promoSheet = document.getElementById("promo-sheet");
+    if (promoSheet && promoScroll != null) promoSheet.scrollTop = promoScroll;
+    const newsRail = document.getElementById("news-rail");
+    if (newsRail && newsScroll != null) newsRail.scrollLeft = newsScroll;
+    const categories = document.querySelector(".page > .chips");
+    if (categories && categoryScroll != null) categories.scrollLeft = categoryScroll;
+  }
+  for (const image of $app.querySelectorAll("img[data-promo-photo]")) syncPromoPhoto(image);
+  for (const image of $app.querySelectorAll("img[data-dish-photo]")) syncDishPhoto(image);
+  document.documentElement.lang = S.lang;
+  const promoSheet = document.getElementById("promo-sheet");
+  const itemSheet = document.getElementById("sheet");
+  const modal = promoSheet || $app.querySelector(".extras") || itemSheet;
+  for (const child of $app.children) child.inert = Boolean(modal && child !== modal);
+  syncPageScroll(itemSheet || S.pay || promoSheet, keepScroll);
+  const street = document.getElementById("c-street");
+  if (street) {
+    const expanded = !document.getElementById("delivery-streets").hidden;
+    street.setAttribute("aria-expanded", expanded);
+    const option = expanded && document.getElementById("delivery-street-" + S.streetPicker.index);
+    if (option) street.setAttribute("aria-activedescendant", option.id);
+    else street.removeAttribute("aria-activedescendant");
+  }
+  const qr = document.getElementById("qr");
+  if (qr && !qr.firstChild && window.QRCode) new QRCode(qr, { text: qr.dataset.link, width: 212, height: 212, colorDark: "#28369A", colorLight: "#FFFFFF" });
+}
+function toast(text) {
+  const el = document.createElement("div"); el.className = "toast"; el.textContent = text;
+  document.body.appendChild(el); setTimeout(() => el.remove(), 1600);
+}
+const errorText = (e) => ({
+  closed: t("Кофейня сейчас закрыта", "The café is closed now"), paused: t("Приём заказов временно приостановлен", "Orders are paused for now"),
+  bad_time: t("Это время уже недоступно — выберите другое", "That time is no longer available — pick another"),
+  cake_preorder_required: t("Выберите дату и время предзаказа.", "Choose a pre-order date and time."),
+  cake_preorder_too_soon: t("Выберите время не раньше чем через 2 дня.", "Choose a time at least 2 days from now."),
+  insufficient_stock: t("Такое количество недоступно. Уменьшите количество и попробуйте снова.", "That quantity is unavailable. Reduce it and try again."),
+  delivery_preorder_only: t("Выберите время для предзаказа с доставкой.", "Choose a time for your delivery pre-order."),
+  omission_unavailable: t("Состав блюда изменился. Обновите меню и проверьте позицию в заказе.", "The recipe has changed. Refresh the menu and check the item in your order."),
+  diameter_unavailable: t("Этот размер торта больше недоступен. Обновите меню и проверьте корзину.", "This cake size is no longer available. Refresh the menu and check your cart."),
+  login_required: t("Войдите в аккаунт ещё раз", "Please sign in again"),
+  auth_unavailable: t("Связь с сервером временно недоступна. Попробуйте ещё раз.", "The server is temporarily unavailable. Try again.", "服务器暂不可用，请重试。"),
+  no_price: t("У одной из позиций пока нет цены — обновите меню", "An item has no price yet — refresh the menu"),
+  too_many: t("У вас уже три активных заказа. Дождитесь выдачи или отмените один из них.", "You already have three active orders. Pick up or cancel an order first."),
+  costs_more: t("Замена дороже оплаченного — выберите другую позицию или доплатите на кассе", "The replacement costs more than you paid — pick another or pay the difference at the counter"),
+  unavailable: t("Пока вы выбирали, некоторые позиции закончились — они отмечены выше.", "Some items ran out while you were choosing — they are marked above."),
+  prepay_required: t("Для этого номера при заказе в приложении нужна предоплата. Выберите СБП по QR или закажите у бариста.", "Orders in the app require prepayment for this phone. Choose SBP by QR or order with the barista."),
+  pilot_pickup_only: t("Сейчас доступен самовывоз.", "Pickup is available at the moment."),
+  pilot_counter_only: t("Выберите оплату на кассе.", "Choose payment at the counter."),
+  payment_expired: t("Время оплаты истекло. Если вы уже отправили деньги, обратитесь к бариста.", "The payment window expired. If you already paid, contact the barista."),
+  order_changed: t("Заказ уже изменился. Проверьте его статус.", "The order has changed. Check its status."),
+  sbp_unavailable: t("Для этого заказа выберите оплату на кассе.", "Choose payment at the counter for this order."),
+  sbp_cancel_contact: t("Для отмены после отметки об оплате обратитесь к бариста.", "Contact the barista to cancel after marking the order as paid."),
+}[e.code] || t("Не получилось, попробуйте ещё раз", "Something went wrong, please try again"));
+
+/** Polls which phone Telegram confirmed for the code (the guest shares the contact with the bot). */
+async function waitForPhone(code) {
+  for (let i = 0; i < 900 && S.account.code === code && !S.account.checked; i++) {
+    try {
+      const phone = await rpc("checked_phone", { p_code: code });
+      if (S.account.code !== code) return;
+      if (phone) { S.account.checked = phone; render(); return; }
+    } catch {}
+    await new Promise(r => setTimeout(r, 2000));
+  }
+}
+
+/** «Добавить что-нибудь?» over the item: «Нет, спасибо» adds it as it is, «Да» lists the add-ons with a search. */
+function renderSyrupPicker(item, selection) {
+  const included = BUMBLE_SYRUPS.get(item.id);
+  const { found, similar } = searchAddons(replacementSyrups(), S.extras.q);
+  const option = (action, label, selected, note = "") => `<button class="row" ${action} aria-pressed="${selected}">
+    <span aria-hidden="true" style="font-size:20px">${selected ? "✓" : "○"}</span><span class="info">
+    <span class="name word-label">${productText(label)}</span>${note ? `<span class="meta word-label">${productText(note)}</span>` : ""}</span></button>`;
+  const defaultOption = option('data-act="syrup-keep"', L(included), !selection.noSyrup && !selection.syrupId,
+    t("Оставить исходный сироп", "Keep the included syrup", "保留原配糖浆"));
+  const noSyrupOption = option('data-act="syrup-none"', L(NO_SYRUP_NAME), selection.noSyrup === true);
+  return `<div class="extras" id="syrup-picker" role="dialog" aria-modal="true" aria-labelledby="syrup-title">
+    <div class="panel tall"><h3 id="syrup-title" tabindex="-1">${t("Выбрать сироп", "Choose a syrup", "选择糖浆")}</h3>
+    <input class="field" id="x-q" value="${esc(S.extras.q)}" aria-label="${t("Найти сироп", "Find a syrup", "搜索糖浆")}"
+      placeholder="${t("Найти сироп", "Find a syrup", "搜索糖浆")}" autocomplete="off">
+    <div class="list">${defaultOption}${noSyrupOption}
+      ${found.length ? `<div class="label">${t("Бесплатная замена", "Free replacement", "免费替换")}</div>` : ""}
+      ${S.extras.q.trim() && !found.length ? `<p class="note">${t("Сиропы не найдены", "No syrups found", "未找到糖浆")}</p>`
+        : similar ? `<p class="note">${t("Похожие сиропы", "Similar syrups", "相似糖浆")}</p>` : ""}
+      ${found.map(syrup => option(`data-replace-syrup="${esc(syrup.id)}"`, addonName(syrup), selection.syrupId === syrup.id)).join("")}</div>
+    <button class="btn line" data-act="syrup-close">${t("Назад", "Back", "返回")}</button></div></div>`;
+}
+
+function closeSyrupPicker() {
+  S.extras = null;
+  render();
+  document.getElementById("drink-syrup")?.focus({ preventScroll: true });
+}
+
+function renderExtras() {
+  const item = findItem(S.item.id), x = S.extras, offered = addonsFor(item), st = S.item;
+  if (x.step === "syrup") return renderSyrupPicker(item, st);
+  const v = item.variants.find(v => v.amount === st.size && (v.milk || null) === st.milk) || item.variants[0], base = sortPrice(item, v, st.flavor);
+  if (x.step === "ask") return `<div class="extras"><div class="panel stack">
+    <h3>${t("Добавить что-нибудь?", "Anything to add?")}</h3>
+    <div class="muted">${esc(addonGroupTitles(offered).join(" · "))} — ${esc(L(item.name))}</div>
+    <button class="btn" data-act="extras-none">${t("Нет, спасибо", "No, thanks")}</button>
+    <button class="btn line" data-act="extras-pick">${t("Да, выбрать добавки", "Yes, choose add-ons")}</button>
+    <button class="link" data-act="extras-close">${t("Отмена", "Cancel")}</button></div></div>`;
+  const { found, similar } = searchAddons(offered, x.q);
+  const extra = offered.filter(a => x.chosen.includes(a.id)).reduce((s, a) => s + a.price, 0);
+  const free = found.filter(freeKitchenAddon), regular = found.filter(a => !freeKitchenAddon(a));
+  const groups = [
+    ...(free.length ? [[t("Бесплатные добавки", "Free add-ons", "免费加料"), free]] : []),
+    ...[...new Set(regular.map(a => addonGroup(a.kind)))].map(group =>
+      [addonGroupTitle(group), regular.filter(a => addonGroup(a.kind) === group)]),
+  ];
+  return `<div class="extras"><div class="panel tall">
+    <h3>${t("Добавки", "Add-ons")}</h3>
+    <input class="field" id="x-q" placeholder="${t("Найти: карамель, ваниль…", "Search: caramel, vanilla…")}" value="${esc(x.q)}" autocomplete="off">
+    ${x.q.trim() && !found.length ? `<div class="warn small" style="font-weight:600">${t("Такого нет. Попробуйте другое слово.", "Nothing like that. Try another word.")}</div>`
+      : similar ? `<div class="muted small" style="font-weight:600">${t("Точно такого нет — вот похожее:", "Not exactly — here is what is close:")}</div>` : ""}
+    <div class="list">${groups.map(([title, entries]) => `<div class="label">${title}</div>` + entries.map(a =>
+      `<button class="row" data-extra="${esc(a.id)}"><span style="font-size:20px">${x.chosen.includes(a.id) ? "✓" : "○"}</span>
+        <span class="info"><span class="name word-label">${productText(addonName(a))}</span></span><span class="price" style="${a.price ? "" : "color:var(--muted)"}">${addonPrice(a)}</span></button>`).join("")).join("")}</div>
+    ${x.chosen.length ? `<div class="small" style="font-weight:600">${esc(offered.filter(a => x.chosen.includes(a.id)).map(addonName).join(", "))}</div>` : ""}
+    ${x.page ? `<button class="btn" data-act="extras-done">${t("Готово", "Done")}${extra ? " · +" + price(extra) : ""}</button>`
+      : `<button class="btn" data-act="extras-add">${t("В заказ", "Add to order")}${base != null ? " · " + price((base + extra) * st.qty) : ""}</button>`}
+    <button class="link" data-act="${x.page ? "extras-done-none" : "extras-none"}">${t("Без добавок", "Without add-ons")}</button></div></div>`;
+}
+
+// ── Events ──────────────────────────────────────────────────────────────────
+function typedPhone(event) {
+  const field = event.target, raw = field.value;
+  if (event.isComposing || event.inputType?.startsWith("delete")) return raw;
+  const formatted = phoneText(raw, true);
+  if (formatted === raw) return raw;
+  // Keep edits in the middle of the number at the same digit after adding spaces or the country code.
+  const numberLength = (text) => text.replace(/\D/g, "").length;
+  const digitsBefore = numberLength(raw.slice(0, field.selectionStart)) + numberLength(formatted) - numberLength(raw);
+  let caret = 0, seen = 0;
+  while (caret < formatted.length && seen < digitsBefore) {
+    if (/\d/.test(formatted[caret])) seen++;
+    caret++;
+  }
+  field.value = formatted;
+  field.setSelectionRange?.(caret, caret);
+  return formatted;
+}
+const DELIVERY_FIELDS = { "c-street": "street", "c-house": "house", "c-apartment": "apartment", "c-details": "details" };
+// Safari's password autofill may fill the fields without an input event: change counts too.
+const onField = (e) => {
+  const id = e.target.id, v = e.target.value;
+  if (id === "q") { S.query = v; render(); }
+  else if (id === "x-q" && S.extras) { S.extras.q = v; render(); }
+  else if (id === "a-phone") {
+    S.account.phone = e.type === "input" ? typedPhone(e) : phoneText(v);
+    if (e.target.value !== S.account.phone) e.target.value = S.account.phone;
+  }
+  else if (id === "a-name") { S.account.name = v; render(); }
+  else if (id === "a-pass") { S.account.password = v; render(); }
+  else if (id === "c-name") { S.checkout.name = v; store.set("name", v); render(); }
+  else if (id === "c-comment") { S.checkout.comment = v; }
+  else if (DELIVERY_FIELDS[id]) {
+    const field = DELIVERY_FIELDS[id];
+    if (S.checkout.address[field] === v) return;
+    setAddressField(field, v);
+    if (field === "street") Object.assign(S.streetPicker, { open: e.type === "input", index: -1 });
+    render();
+  }
+};
+document.addEventListener("input", onField);
+document.addEventListener("change", onField);
+
+function updateIngredientSelection(d) {
+  const selection = S.item, item = selection && findItem(selection.id);
+  if (!item) return;
+  const variant = draftVariant(item, selection);
+
+  if (d.itemSauce != null) {
+    if (!variant.removableSauce) return;
+    selection.noSauce = selection.noSauce !== true;
+  } else {
+    if (!eligibleIngredients(variant).some(ingredient => ingredient.id === d.omit)) return;
+    const chosen = new Set(omissionIds(selection));
+    if (chosen.has(d.omit)) chosen.delete(d.omit);
+    else chosen.add(d.omit);
+    selection.omissions = [...chosen].sort();
+  }
+  render();
+}
+
+document.addEventListener("focusout", (e) => {
+  if (e.target.id !== "c-street" || !S.streetPicker.open) return;
+  // A tap can move focus before the option receives its click. Leave the list until the tap completes.
+  setTimeout(() => {
+    if (!S.streetPicker.open || document.activeElement?.closest("#street-picker")) return;
+    closeStreetPicker();
+    render();
+  }, 0);
+});
+document.addEventListener("mousedown", (e) => {
+  if (e.target.closest("[data-delivery-street]")) e.preventDefault();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.target.id === "c-street" && !e.isComposing) {
+    const picker = S.streetPicker;
+    const options = matchingDeliveryStreets();
+    if (e.key === "Escape" && picker.open) {
+      e.preventDefault(); closeStreetPicker(); render(); return;
+    }
+    if (e.key === "Enter" && picker.open && picker.index >= 0 && options[picker.index]) {
+      e.preventDefault(); chooseDeliveryStreet(options[picker.index]); return;
+    }
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options.length) {
+      e.preventDefault();
+      picker.open = true;
+      picker.index = e.key === "ArrowDown" ? Math.min(picker.index + 1, options.length - 1)
+        : picker.index < 0 ? options.length - 1 : Math.max(picker.index - 1, 0);
+      render();
+      document.getElementById("delivery-street-" + picker.index)?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+  }
+  if (e.key === "Escape" && S.promoPostId) { e.preventDefault(); closePromoPost(); return; }
+  if (e.key === "Escape" && S.extras?.step === "syrup") { e.preventDefault(); closeSyrupPicker(); return; }
+  if (e.key === "Escape" && S.item) { e.preventDefault(); closeItemDetail(); }
+});
+document.addEventListener("click", async (e) => {
+  if (e.target.id === "promo-sheet" && S.promoPostId) { closePromoPost(); return; }
+  if (e.target.id === "syrup-picker" && S.extras?.step === "syrup") { closeSyrupPicker(); return; }
+  if (e.target.id === "sheet" && S.item) { closeItemDetail(); return; }
+  const b = e.target.closest("button, [data-item]"); if (!b) return;
+  const d = b.dataset, c = S.checkout, a = S.account;
+  if (d.deliveryStreet) { chooseDeliveryStreet(d.deliveryStreet); return; }
+  if (d.tab) {
+    closeStreetPicker();
+    if (S.item && window.history.state?.dadItem) {
+      window.history.replaceState({ ...window.history.state, dadItem: null }, "");
+    }
+    if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
+    if (d.tab === "order") { S.viewing = false; S.pay = null; }
+    S.tab = d.tab; S.item = null; S.extras = null; S.promoPostId = null; render(); window.scrollTo(0, 0);
+    if (d.tab === "account") {
+      if (!S.dessertPush.registration) void prepareDessertPush();
+      if (S.session && !S.role && !guestPhone()) void checkStaffRole();
+      void refreshMyOrders().then(() => { if (S.tab === "account") render(); });
+    }
+    return;
+  }
+  if (d.promoPost && S.promoPosts.some(post => post.id === d.promoPost)) {
+    S.promoPostId = d.promoPost; render(); document.getElementById("promo-post-title")?.focus({ preventScroll: true }); return;
+  }
+  if (d.item) { openItemDetail(d.item, b); return; }
+  if (d.section) { S.section = d.section; render(); return; }
+  if (d.cat) { document.getElementById("cat-" + d.cat)?.scrollIntoView({ behavior: "smooth" }); return; }
+  if (d.size) { S.item.size = +d.size; render(); return; }
+  if (d.milk) { S.item.milk = d.milk; render(); return; }
+  if (d.flavor) { S.item.flavor = d.flavor; render(); return; }
+  if (d.drinkTemp && S.item) {
+    const current = drinkTemperature(S.item.id, S.item);
+    if (current && current !== d.drinkTemp && ["hot", "cold"].includes(d.drinkTemp)) {
+      S.item.temperature = d.drinkTemp;
+      delete S.item.diluteIce;
+      render();
+    }
+    return;
+  }
+  if (d.drinkIce && S.item && needsIceAnswer(S.item.id, drinkTemperature(S.item.id, S.item))) {
+    if (["yes", "no"].includes(d.drinkIce)) { S.item.diluteIce = d.drinkIce === "yes"; render(); }
+    return;
+  }
+  if (d.itemSauce != null || d.omit != null) { updateIngredientSelection(d); return; }
+  if (d.removeDiameter != null) {
+    const i = +d.removeDiameter;
+    if (!c.busy && S.cart[i]?.unit === "diameter") {
+      S.cart.splice(i, 1);
+      if (!S.cart.length) c.sbpEarlyAccess = false;
+      store.set("cart", S.cart); render();
+    }
+    return;
+  }
+  if (d.inc || d.dec) {
+    const i = +(d.inc ?? d.dec), l = S.cart[i];
+    l.quantity += d.inc ? 1 : -1;
+    if (l.quantity <= 0) S.cart.splice(i, 1); else l.quantity = Math.min(20, l.quantity);
+    if (!S.cart.length) c.sbpEarlyAccess = false;
+    c.error = null;
+    store.set("cart", S.cart); render(); return;
+  }
+  if (d.open) {
+    const o = openOrders().find(x => x.id === d.open);
+    if (o) { setRef({ id: o.id, token: o.token }); S.myOrder = o; S.viewing = true; render(); window.scrollTo(0, 0); }
+    return;
+  }
+  if (d.day) { if (!c.busy) { c.day = +d.day; c.slot = null; render(); } return; }
+  if (d.slot) { if (!c.busy) { c.slot = +d.slot; render(); } return; }
+  if (["card", "cash", "sbp"].includes(d.pay)) {
+    if (c.busy || isDeliveryCheckout(c)) return;
+    if (d.pay === "sbp") c.sbpEarlyAccess = !c.sbpEarlyAccess;
+    else { c.sbpEarlyAccess = false; c.payment = d.pay; store.set("payment", d.pay); }
+    c.error = null; render(); return;
+  }
+  if (d.unextra && S.item) { S.item.addons = (S.item.addons || []).filter(x => x !== d.unextra); render(); return; }
+  if (d.extra && S.extras) { const c = S.extras.chosen; S.extras.chosen = c.includes(d.extra) ? c.filter(x => x !== d.extra) : [...c, d.extra]; render(); return; }
+  if (d.replaceSyrup && S.extras?.step === "syrup" && replacementSyrups().some(a => a.id === d.replaceSyrup)) {
+    S.item.syrupId = d.replaceSyrup;
+    delete S.item.noSyrup;
+    closeSyrupPicker();
+    return;
+  }
+  if (d.choice) { const [i, id] = d.choice.split("|"); S.choice[i] = id || null; render(); return; }
+  switch (d.act) {
+    case "staff-check": void checkStaffRole(true); break;
+    case "dessert-push": return toggleDessertPush();
+    case "lang": S.lang = LANGUAGES[(LANGUAGES.indexOf(S.lang) + 1) % LANGUAGES.length]; store.set("lang", S.lang); render(); break;
+    case "close-promo-post": closePromoPost(); break;
+    case "clear": S.query = ""; render(); break;
+    case "hint": store.set("hintClosed", true); render(); break;
+    case "close": closeItemDetail(); break;
+    case "syrup-open":
+      if (!S.item || !BUMBLE_SYRUPS.has(S.item.id)) break;
+      S.extras = { step: "syrup", q: "" }; render();
+      document.getElementById("syrup-title")?.focus({ preventScroll: true });
+      break;
+    case "syrup-close": if (S.extras?.step === "syrup") closeSyrupPicker(); break;
+    case "syrup-keep": case "syrup-none":
+      if (S.extras?.step !== "syrup") break;
+      delete S.item.syrupId;
+      S.item.noSyrup = d.act === "syrup-none";
+      closeSyrupPicker();
+      break;
+    case "extras-pick": S.extras.step = "pick"; render(); break;
+    // From the item page: the list straight away; «Готово» keeps the choice on the page.
+    case "extras-open": S.extras = { step: "pick", chosen: [...(S.item.addons || [])], q: "", page: true }; render(); break;
+    case "extras-done": S.item.addons = S.extras.chosen; S.item.decided = true; S.extras = null; render(); break;
+    case "extras-done-none": S.item.addons = []; S.item.decided = true; S.extras = null; render(); break;
+    case "extras-close": S.extras = null; render(); break;
+    case "minus": S.item.qty = Math.max(1, S.item.qty - 1); render(); break;
+    case "plus": S.item.qty = Math.min(20, S.item.qty + 1); render(); break;
+    case "add": case "extras-none": case "extras-add": {
+      const st = S.item, extras = S.extras;
+      const item = st && findItem(st.id);
+      if (!item || (d.act === "add" ? extras : !extras || extras.page)) break;
+      if (needsIceAnswer(item.id, drinkTemperature(item.id, st)) && typeof st.diluteIce !== "boolean") break;
+      const v = draftVariant(item, st);
+      if (!available(item.id, st.flavor, v) || (item.flavors?.length && !st.flavor) || !fits(item, v, st.flavor, st.qty)) {
+        S.extras = null; render(); break;
+      }
+      // A drink with add-ons asks «Добавить что-нибудь?» first.
+      if (!extras && !st.decided && addonsFor(item).length) { S.extras = { step: "ask", chosen: [], q: "" }; render(); break; }
+      const addons = d.act === "extras-none" ? [] : extras?.chosen || st.addons || [];
+      addToCart(item, v, st.qty, st.flavor, addons, st);
+      st.addons = addons; st.decided = true; S.extras = null;
+      render();
+      if (extras) document.getElementById("item-add")?.focus({ preventScroll: true });
+      break;
+    }
+    case "empty": S.cart = []; c.sbpEarlyAccess = false; store.set("cart", S.cart); render(); break;
+    case "dinein-mode": case "pickup-mode": case "delivery-mode": {
+      const fulfillment = d.act.replace("-mode", "");
+      if (!c.busy && c.fulfillment !== fulfillment) Object.assign(c, { fulfillment, day: 0, slot: null, error: null });
+      closeStreetPicker();
+      render(); break;
+    }
+    case "asap": c.later = false; render(); break;
+    case "later": c.later = true; render(); break;
+    case "signin-mode": case "register-mode": case "reset-mode":
+      Object.assign(a, { mode: d.act.split("-")[0], error: null, code: null, checked: null, password: "" }); render(); break;
+    case "telegram": {
+      if (!S.bot || a.mode === "signin") break;
+      a.code ||= crypto.randomUUID();
+      window.open(`https://t.me/${S.bot}?start=${a.code}`, "_blank");
+      render(); waitForPhone(a.code); break;
+    }
+    case "auth": {
+      if (a.busy) break;
+      if (a.mode !== "signin" && (!S.bot || !a.checked)) break;
+      // What is in the fields now (autofill), not only what was typed.
+      a.phone = document.getElementById("a-phone")?.value ?? a.phone;
+      a.password = document.getElementById("a-pass")?.value || a.password;
+      if (a.mode === "signin" && (!a.phone.trim() || !a.password)) { a.error = t("Введите телефон или логин и пароль", "Enter the phone or login and the password"); render(); break; }
+      a.busy = true; a.error = null; render();
+      const generation = sessionManager.generation, mode = a.mode, password = a.password;
+      // Sign-in takes a phone or a login: «root» means root@dad.cafe.
+      const text = a.phone.trim(), phoneLike = /^[\d+()\s-]+$/.test(text), dd = digits(text);
+      const email = a.mode !== "signin" ? a.checked + GUEST_DOMAIN
+        : text.includes("@") ? text.toLowerCase() : phoneLike && dd.length >= 10 && dd.length <= 15 ? dd + GUEST_DOMAIN : text.toLowerCase() + "@dad.cafe";
+      try {
+        if (mode === "reset") {
+          const res = await boundedRequest(signal => api("/functions/v1/telegram",
+            { method: "POST", body: { action: "reset", code: a.code, password }, signal }));
+          if (!res.phone) throw Object.assign(new Error(), { text: res.error || "" });
+        }
+        if (generation !== sessionManager.generation) return;
+        const data = await boundedRequest(signal => mode === "register"
+          ? api("/auth/v1/signup", { method: "POST", body: { email, password, data: { name: a.name.trim() } }, signal })
+          : api("/auth/v1/token?grant_type=password", { method: "POST", body: { email, password }, signal }));
+        if (generation !== sessionManager.generation) return;
+        const session = parseSession(data);
+        if (!session.access || !session.refresh || !session.id) throw Object.assign(new Error(), { text: "signup_disabled" });
+        saveSession(session);
+        if (!c.name) { c.name = S.session.name; store.set("name", c.name); }
+        a.password = "";
+        a.busy = false; render();
+        if (mode === "signin") void checkStaffRole(true);
+        void refreshMyOrders().then(() => { if (S.tab === "account" || S.tab === "order") render(); });
+        return;
+      } catch (err) {
+        if (generation !== sessionManager.generation) return;
+        const text = err.text || "";
+        const needsPhoneCheck = a.mode !== "signin" && /not_checked|Database error saving/.test(text);
+        if (needsPhoneCheck) { a.code = null; a.checked = null; }
+        a.error = authUnavailable(err) ? t("Сервер пока не отвечает. Попробуйте ещё раз.", "The server is taking too long. Try again.", "服务器暂未响应，请重试。")
+          : needsPhoneCheck ? t("Подтвердите номер в Telegram ещё раз", "Please confirm the phone in Telegram again")
+          : /no_account/.test(text) ? t("Этот номер ещё не зарегистрирован", "This number is not registered yet")
+          : a.mode === "signin" ? t("Неверный телефон, логин или пароль", "Wrong phone, login or password")
+          : /signup_disabled|email_provider_disabled/.test(text) ? t("Регистрация на сервере выключена", "Sign-ups are off on the server")
+          : /already/i.test(text) ? t("Этот номер уже зарегистрирован — войдите", "This phone is already registered — sign in")
+          : /password/i.test(text) ? t("Пароль — минимум 6 символов", "The password needs at least 6 characters")
+          : t("Не получилось, попробуйте ещё раз", "Something went wrong, please try again");
+      }
+      a.busy = false; render(); break;
+    }
+    case "signout": saveSession(null); render(); break;
+    case "place": {
+      if (c.busy || !guestPhone() || S.paused) break;
+      if (S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0) { render(); break; }
+      const { pre, slot } = checkoutSchedule(c);
+      const delivery = isDeliveryCheckout(c), address = delivery ? deliveryAddressText(c.address) : "";
+      if ((pre && !slot) || (delivery && (!address || deliveryAddressTooLong(address)))) { render(); break; }
+      c.busy = true; c.error = null; render();
+      const payment = delivery || c.sbpEarlyAccess ? "sbp_early" : c.payment;
+      const generation = sessionManager.generation;
+      try {
+        const tk = await token();
+        if (!tk) throw Object.assign(new Error(), { code: S.session ? "auth_unavailable" : "login_required" });
+        if (generation !== sessionManager.generation) break;
+        const rows = await rpc("place_order", { p_name: c.name.trim(), p_comment: c.comment.trim(), p_takeaway: c.fulfillment !== "dinein",
+          p_items: orderLines(), p_payment: payment, p_pickup_at: slot ? fromLocal(slot).toISOString() : null, p_phone: "",
+          ...(address ? { p_address: address } : {}) }, tk);
+        if (generation !== sessionManager.generation) break;
+        const { id, token: orderToken } = rows[0];
+        setRef({ id, token: orderToken });
+        S.cart = []; store.set("cart", S.cart); c.comment = ""; c.slot = null; c.sbpEarlyAccess = false;
+        await refreshMyOrder();
+        S.pay = payment === "sbp_early" && S.myOrder?.id === id && canPayEarly(S.myOrder) ? true : null;
+      } catch (err) {
+        if (generation !== sessionManager.generation) break;
+        if (err.code === "unavailable") { err.ids.forEach(id => S.stop.add(id)); }
+        if (err.code === "insufficient_stock") await loadServer();
+        if (err.code === "paused") { S.paused = true; }
+        if (err.code === "bad_time" || err.code === "cake_preorder_too_soon") c.slot = null;
+        if (err.code === "login_required") { saveSession(null); c.sbpEarlyAccess = false; }
+        c.error = errorText(err);
+      }
+      c.busy = false; render(); break;
+    }
+    case "cancel": {
+      try { await guestAction("cancel"); }
+      catch (err) {
+        if (err.code === "sbp_cancel_contact") { await refreshMyOrder(); toast(errorText(err)); }
+      }
+      render(); break;
+    }
+    case "paid": {
+      const early = isEarlySbp(S.myOrder);
+      try {
+        await guestAction("paid");
+        if (early) S.pay = null;
+      } catch (err) {
+        if (early) {
+          if (err.code === "payment_expired" || err.code === "order_changed") { S.pay = null; await refreshMyOrder(); }
+          toast(errorText(err));
+        }
+      }
+      render(); break;
+    }
+    case "resolve": {
+      const o = S.myOrder;
+      const items = o.items.flatMap((l, i) => {
+        if (!l.missing) return [{ ...l, missing: null }];
+        const alt = S.choice?.[i] && findItem(S.choice[i]);
+        if (!alt) return [];
+        const v = defVariant(alt);
+        return [{ item_id: alt.id, title: alt.name.ru, amount: v.amount, unit: v.unit, milk: null, flavor_id: null, flavor: null, quantity: l.quantity, price: itemPrice(alt, v) }];
+      });
+      try { await guestAction(items.length ? "resolve" : "cancel", items.length ? items : undefined); S.choice = {}; }
+      catch (err) { if (err.code === "unavailable") { err.ids.forEach(id => S.stop.add(id)); S.choice = {}; toast(t("Эта замена тоже закончилась", "That one ran out too")); } }
+      render(); break;
+    }
+    case "neworder": setRef(null); render(); break;
+    case "tocart": S.viewing = false; render(); break;
+    case "pay":
+      if (!isEarlySbp(S.myOrder) || canPayEarly(S.myOrder)) S.pay = true;
+      render(); break;
+    case "paydelivery":
+      if (deliveryDue(S.myOrder)) S.pay = S.myOrder.delivery_fee;
+      render(); break;
+    case "deliverypaid":
+      if (deliveryDue(S.myOrder)) {
+        try { await guestAction("delivery_paid"); S.pay = null; } catch (err) { toast(errorText(err)); }
+      }
+      render(); break;
+    case "closepay": S.pay = null; render(); break;
+    case "copysum": try { await navigator.clipboard.writeText(String(typeof S.pay === "number" ? S.pay : S.myOrder.total)); toast(t("Сумма скопирована", "Amount copied")); } catch {} break;
+  }
+});
+
+// ── Start ───────────────────────────────────────────────────────────────────
+(async () => {
+  navigator.serviceWorker?.addEventListener("message", ({ data }) => {
+    if (data?.type === "dad-dessert-open" && (data.itemId === null || safeItemId(data.itemId))) void openDessertFromPush(data.itemId);
+  });
+  render();
+  window.addEventListener("storage", event => {
+    if (event.key !== "session") return;
+    let session;
+    try { session = JSON.parse(event.newValue); } catch { return; }
+    const rotated = Boolean(session && session.id === S.session?.id);
+    saveSession(session, { rotated, persist: false });
+    if (rotated) return;
+    S.account.busy = false;
+    render();
+    if (S.session && !guestPhone()) void checkStaffRole();
+    void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
+  });
+  fetch("delivery-streets.json").then(r => r.ok ? r.json() : []).then(rows => {
+    if (!Array.isArray(rows)) return;
+    S.streets = [...new Set(rows.filter(name => typeof name === "string" && name.trim()).map(name => name.trim()))]
+      .map(name => ({ name, search: streetSearchKey(name) }));
+    if (S.streetPicker.open) render();
+  }).catch(() => {});
+  // Neither the public catalog nor the personal order history holds up photos or the sign-in screen.
+  const server = loadServer();
+  if (S.session && !guestPhone()) void checkStaffRole();
+  void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
+  void loadPhotos();
+  void loadPromoPosts().then(ok => { if (!ok) setTimeout(loadPromoPosts, 3000); });
+  let linkedOpened = false;
+  const openInitialItem = () => {
+    if (linkedOpened) return;
+    openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
+    linkedOpened = Boolean(S.item);
+  };
+  const menu = fetch("menu.json").then(r => r.json()).then(bundled => {
+    S.bundled = bundled; merge();
+    openInitialItem();
+    render();
+  }).catch(() => {});
+  void Promise.all([server, menu]).then(() => {
+    if (!S.bundled) return;
+    merge();
+    openInitialItem();
+    render();
+  });
+  // Keep the order status, stop-list and prices fresh while the page is open.
+  // With an order on the way: every 5 s; otherwise the history once a minute. The page is drawn again only when
+  // something changed, not on every poll.
+  let rounds = 0;
+  setInterval(async () => {
+    if (document.hidden) return;
+    const hours = document.getElementById("menu-hours");
+    if (hours) {
+      const now = local(), status = hoursStatus(now);
+      if (hours.textContent !== status) hours.textContent = status;
+      hours.classList.toggle("closed", !isOpen(now));
+    }
+    const showingEarlyQr = S.pay === true && isEarlySbp(S.myOrder);
+    const before = JSON.stringify([S.history.map(o => [o.id, o.status, o.updated_at]), S.myOrder?.status, S.myOrder?.updated_at, S.myRef]);
+    if (S.session && (S.myRef || S.tab !== "menu" || rounds % 12 === 0)) await refreshMyOrders();
+    if (S.myRef) await refreshMyOrder();
+    rounds++;
+    if (rounds % 12 === 0) void loadPromoPosts();
+    const after = JSON.stringify([S.history.map(o => [o.id, o.status, o.updated_at]), S.myOrder?.status, S.myOrder?.updated_at, S.myRef]);
+    const outdatedDeliveryQr = typeof S.pay === "number" && (!deliveryDue(S.myOrder) || S.myOrder.delivery_fee !== S.pay);
+    if ((showingEarlyQr && !canPayEarly(S.myOrder)) || outdatedDeliveryQr
+      || (before !== after && !S.item && !S.pay && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName))) render();
+  }, POLL_MS);
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden) return;
+    void loadPromoPosts();
+    void loadPhotos();
+    void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
+    await loadServer();
+    if (S.bundled) render();
+  });
+  window.addEventListener("online", () => {
+    void loadPromoPosts();
+    void loadPhotos();
+    void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
+  });
+})();

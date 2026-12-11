@@ -1,8 +1,8 @@
 {
- "versionCode": 74,
- "versionName": "2.0.12",
- "notes": "На месте отсутствующего или загружающегося фото показывается логотип DAD на светлом фоне. Фото блюд загружаются из актуального каталога. В контактах кофейни рядом с телефоном появился Instagram.",
- "apk": "https://github.com/virety/dad-app/releases/download/v2.0.12/DAD.apk",
- "size": 22997574,
- "date": "2026-12-11"
+ "versionCode": 75,
+ "versionName": "2.0.13",
+ "notes": "Упрощена структура приложения и обслуживания веб-версии. Проверены вход, меню и работа с заказами.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v2.0.13/DAD.apk",
+ "size": 23014926,
+ "date": "2026-12-12"
 }
