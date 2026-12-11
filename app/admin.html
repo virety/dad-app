@@ -84,6 +84,11 @@
   tr.click:hover td { background: var(--tint); cursor: pointer; }
   tr.cat td { background: var(--side); font-weight: 800; text-transform: uppercase; font-size: 12px; }
   .thumb { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; background: var(--tint); display: block; }
+  .product-photo { position: relative; display: grid; place-items: center; overflow: hidden; }
+  .product-photo > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .product-photo > img:not([data-loaded]) { opacity: 0; }
+  .product-photo > img[data-loaded] + span { visibility: hidden; }
+  .product-photo.thumb > span { color: var(--muted); font-size: 10px; font-weight: 700; }
   .tag { display: inline-block; font-size: 10px; font-weight: 800; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; background: var(--tint); margin-left: 4px; }
   .tag.w { background: var(--warn); color: #fff; }
   .split { display: block; }
@@ -110,7 +115,7 @@
   .switch.on { background: var(--blue); }
   .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
   .switch.on::after { left: 21px; }
-  .photo-big { width: 100%; height: 200px; object-fit: cover; border-radius: 12px; background: var(--tint); display: block; }
+  .photo-big { width: 100%; height: 200px; border-radius: 12px; background: var(--tint); }
   .photo-crop { width: min(540px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 16px; border: 1px solid var(--rule); border-radius: 18px; color: var(--blue); }
   .photo-crop::backdrop { background: rgba(22,28,62,.50); }
   .photo-crop h2 { margin: 0 0 8px; }
@@ -194,7 +199,6 @@ const S = {
   session: store.get("session", null), role: null, roleState: null, tab: store.get("adminTab", "menu"),
   bundled: null, custom: [], prices: {}, photos: store.get("photos", {}), stop: new Set(), stock: {}, addons: [], promos: [], hours: null, paused: false,
   query: "", edit: null, addon: null, promo: null, audience: null, stats: null, statsFrom: null, statsTo: null,
-  bundledPhotos: new Set(store.get("bundledPhotos", [])),
   promoPosts: [], promoPostsError: "", promoPost: null,
   intake: { data: null, error: null, busy: false, key: "", portion: 1, fields: {} },
   pastryHistory: emptyPastryHistory(),
@@ -439,8 +443,14 @@ function catalog() {
 const isFresh = (row) => row.created && Date.now() - Date.parse(row.created) < 14 * 864e5;
 const sections = () => S.bundled.sections.map(s => ({ id: s.id, title: s.title.ru, categories: s.categories.map(c => ({ id: c.id, title: c.title.ru })) }));
 const categoryTitle = (sid, cid) => sections().find(s => s.id === sid)?.categories.find(c => c.id === cid)?.title || cid;
-const photoUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/${S.photos[id]}` : S.bundledPhotos.has(id) ? `photos/${id}.jpg` : null;
-const thumbUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/t/${S.photos[id]}` : S.bundledPhotos.has(id) ? `photos/t/${id}.jpg` : null;
+const photoUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/${S.photos[id]}` : null;
+const thumbUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/t/${S.photos[id]}` : null;
+function productPhoto(id, large = false) {
+  const full = photoUrl(id), small = thumbUrl(id);
+  const image = full ? `<img src="${esc(large ? full : small)}" data-photo-fallback="${esc(large ? small : full)}"
+    ${large ? "" : 'loading="lazy"'} decoding="async" alt="">` : "";
+  return `<div class="${large ? "photo-big" : "thumb"} product-photo">${image}<span aria-hidden="true">DAD</span></div>`;
+}
 const amounts = (item) => [...new Set(item.variants.map(v => v.amount))];
 const priceOf = (item, amount, flavor) => (flavor && S.prices[item.id + ":" + flavor]?.[amount])
   ?? S.prices[item.id]?.[amount] ?? item.variants.find(v => v.amount === amount)?.price ?? item.price ?? null;
@@ -564,12 +574,12 @@ function renderMenu() {
     const list = rows.filter(r => r.section === s.id && r.category === c.id);
     if (!list.length) continue;
     html += `<tr class="cat"><td colspan="4">${esc(s.title)} · ${esc(c.title)}</td></tr>` + list.map(r => {
-      const it = r.item, photo = photoUrl(it.id);
+      const it = r.item;
       const whole = priceOf(it, 1);
       const prices = [...amounts(it).map(a => `${amountText(it, a)} ${price(priceOf(it, a))}`),
         ...cakeSizes(r).map(a => `${cakeSizeText(a)} ${price(whole == null ? null : whole * cakeMultiplier(a))}`)].join(" · ");
       const stopped = S.stop.has(it.id), left = S.stock[it.id];
-      return `<tr class="${S.catalogReady ? "click" : ""}" data-edit="${esc(it.id)}"><td style="width:56px">${photo ? `<img class="thumb" src="${esc(thumbUrl(it.id))}" data-full="${esc(photo)}" loading="lazy" decoding="async" alt="" onerror="if(this.getAttribute('src')!==this.dataset.full)this.src=this.dataset.full;else this.style.visibility='hidden'">` : `<div class="thumb"></div>`}</td>
+      return `<tr class="${S.catalogReady ? "click" : ""}" data-edit="${esc(it.id)}"><td style="width:56px">${productPhoto(it.id)}</td>
         <td><b>${productText(it.name.ru)}</b>${it.hidden ? '<span class="tag w">скрыто</span>' : ""}${stopped ? '<span class="tag w">стоп</span>' : ""}${!r.bundled ? '<span class="tag">добавлено</span>' : r.edited ? '<span class="tag">изменено</span>' : ""}
           <div class="small muted">${productText(it.name.en || "")}${it.flavors ? ` · ${it.flavors.length} вкусов/сортов` : ""}</div></td>
         <td class="small">${esc(prices)}</td><td class="small">${left ? `осталось ${stockText(left)}` : ""}</td></tr>`;
@@ -655,10 +665,9 @@ function renderEditor() {
     : (e.simple ? CUTS.filter(a => e.portions.includes(a)) : amounts(it)).map(a => [a, e.simple ? cutText(a) : amountText(it, a), it ? priceOf(it, a) : ""]);
   const single = it && !isCut(it) && it.variants.length === 1 ? it.variants[0] : null;
   const n = single?.nutrition;
-  const photo = it && photoUrl(it.id);
   return `<div class="panel"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${e.isNew ? "Новая позиция" : "Редактирование"}</h2>
       <button class="link" data-act="close-edit">Закрыть</button></div>
-    ${e.isNew ? "" : `<div style="margin:14px 0">${photo ? `<img class="photo-big" src="${esc(photo)}" alt="">` : `<div class="photo-big"></div>`}
+    ${e.isNew ? "" : `<div style="margin:14px 0">${productPhoto(it.id, true)}
       <label class="btn line sm" style="margin-top:8px">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(it.id)}"></label></div>`}
     <div class="grid2"><div><label class="f">Раздел</label><select class="field" id="e-section">${secs.map(s => `<option value="${s.id}" ${s.id === e.section ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></div>
       <div><label class="f">Категория</label><select class="field" id="e-category"><option value="">—</option>${cats.map(c => `<option value="${c.id}" ${c.id === e.category ? "selected" : ""}>${esc(c.title)}</option>`).join("")}</select></div></div>
@@ -691,7 +700,7 @@ function renderEditor() {
       <p class="note">Полная цена напитка на безлактозном, банановом, кокосовом или миндальном молоке. Пусто — как на обычном.</p>` : ""}
     <p class="note">Пусто — без цены: такую позицию гость закажет только на кассе.</p>
     ${flavors.length ? `<h2>${flavors.some(f => f.group) ? "Сорта" : "Вкусы"} с отдельной ценой и фото</h2><p class="note">Пустая цена для вкуса берётся из позиции.</p>
-      <table>${flavors.map(f => `<tr><td>${photoUrl(it.id + ":" + f.id) ? `<img class="thumb" src="${esc(photoUrl(it.id + ":" + f.id))}" alt="">` : `<div class="thumb"></div>`}</td><td>${esc(f.name.ru)}${f.group ? `<div class="small muted">${esc(f.group.ru)}</div>` : ""}</td>
+      <table>${flavors.map(f => `<tr><td>${productPhoto(it.id + ":" + f.id)}</td><td>${esc(f.name.ru)}${f.group ? `<div class="small muted">${esc(f.group.ru)}</div>` : ""}</td>
         ${amounts(it).map(a => `<td><input class="field" type="number" min="0" id="e-fp-${esc(f.id)}-${a}" placeholder="${amounts(it).length > 1 ? esc(amountText(it, a)) : ""}" value="${v(`e-fp-${f.id}-${a}`, S.prices[it.id + ":" + f.id]?.[a])}" style="width:96px"></td>`).join("")}
         <td><label class="link small" style="cursor:pointer">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(it.id + ":" + f.id)}"></label></td></tr>`).join("")}</table>` : ""}
     ${it?.id === MOCHI_CHEESE ? `<div class="grid2"><div><label class="f" for="e-flavor-ru">Новый вкус</label><input class="field" id="e-flavor-ru" maxlength="60" value="${v("e-flavor-ru")}"></div>
@@ -1896,7 +1905,19 @@ document.addEventListener("input", (ev) => {
   }
   if (ev.target.id === "b-text") S.broadcastText = ev.target.value;
 });
+document.addEventListener("load", ({ target }) => {
+  if (target instanceof HTMLImageElement && target.dataset.photoFallback) {
+    target.toggleAttribute("data-loaded", target.naturalWidth > 0);
+  }
+}, true);
 document.addEventListener("error", (ev) => {
+  const image = ev.target;
+  if (image instanceof HTMLImageElement && image.dataset.photoFallback) {
+    image.removeAttribute("data-loaded");
+    if (image.getAttribute("src") !== image.dataset.photoFallback) image.src = image.dataset.photoFallback;
+    else image.remove();
+    return;
+  }
   if (ev.target.id !== "pp-preview") return;
   ev.target.parentElement?.remove();
   const note = document.getElementById("pp-preview-error");
@@ -2149,13 +2170,6 @@ window.addEventListener("online", () => {
   if (S.roleState === "offline") void openStaffWorkspace();
   else if (S.role) void loadPhotos();
 });
-
-void fetch("photos.json").then(r => r.json()).then(ids => {
-  if (!Array.isArray(ids)) return;
-  for (const id of ids) S.bundledPhotos.add(id);
-  store.set("bundledPhotos", [...S.bundledPhotos]);
-  renderCatalogWhenIdle();
-}).catch(() => {});
 
 if (S.session) void openStaffWorkspace();
 else render();

@@ -56,6 +56,12 @@
   .sub { text-align: center; font-weight: 600; font-size: 15px; margin: 0; }
   .status { text-align: center; font-weight: 700; font-size: 14px; margin: 2px 0 0; }
   .status.closed { color: var(--warn); }
+  .cafe-links { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 2px 12px; }
+  .cafe-links a { color: inherit; white-space: nowrap; }
+  .photo-frame { position: relative; display: grid; place-items: center; overflow: hidden; }
+  .photo-frame > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .photo-frame > img:not([data-loaded]) { opacity: 0; }
+  .photo-frame > img[data-loaded] + span { visibility: hidden; }
   .news-rail { display: flex; align-items: stretch; gap: 12px; overflow-x: auto; margin-top: 16px; padding: 2px 0 7px; scroll-snap-type: x proximity; }
   .news-card { flex: 0 0 calc(100% - 22px); display: flex; flex-direction: column;
     border: 1px solid var(--hair); border-radius: 18px; overflow: hidden;
@@ -73,7 +79,6 @@
     border-radius: 16px 16px 0 0; overflow: hidden; background: var(--tint);
     font-size: .8rem; font-weight: 700; }
   .news-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .news-photo:not(img) { display: grid; place-items: center; }
   .news-card[data-promo-post] .news-image { background: var(--tint); }
   .news-card[data-promo-post] .news-photo { object-fit: fill; }
   .news-card.without-promo-photo { justify-content: center; }
@@ -182,11 +187,8 @@
   @keyframes up { from { transform: translateY(24px); opacity: 0; } }
   .sheet .hero { width: calc(100% - 24px); height: 320px; margin: calc(var(--safe-t) + 12px) auto 0;
     border-radius: 28px; object-fit: cover; display: block; background: var(--tint); }
-  .item-photo { width: calc(100% - 24px); max-width: 640px;
-    margin: calc(var(--safe-t) + 12px) auto 0; border-radius: 28px; overflow: hidden; touch-action: pan-y; }
-  .sheet .item-photo .hero { width: 100%; height: clamp(270px, 52svh, 520px); margin: 0; }
+  .sheet .item-photo { display: grid; max-width: 640px; height: clamp(270px, 52svh, 520px); touch-action: pan-y; font-size: 32px; }
   .item-photo img { transition: transform .22s ease-out; }
-  .item-photo .photo-placeholder { display: grid; place-items: center; font-size: 32px; }
   @media (prefers-reduced-motion: reduce) {
     .item-photo img { transition: none; }
   }
@@ -320,6 +322,7 @@ const GUEST_DOMAIN = "@guest.dad.cafe";
 // Opening hours from Monday, null for a day off; the owner changes them in the app (settings 'hours').
 const DEFAULT_HOURS = [0, 1, 2, 3, 4, 5, 6].map(d => ({ open: "09:00", close: d === 4 || d === 5 ? "22:00" : "21:00" }));
 const PHONE = "+79046283013";
+const INSTAGRAM_URL = "https://www.instagram.com/dad.dreams_and_dreamers?lqvp=NmtrcnJoNXYwNHR2";
 const SLOT_MINUTES = 15, PREORDER_LEAD_MINUTES = 30, PREORDER_DAYS = 2, DELIVERY_DAYS = 8, KITCHEN_LEAD_MINUTES = 20, NEW_ITEM_DAYS = 14;
 const CAKE_PREORDER_DAYS = 8, CAKE_PREORDER_LEAD_MINUTES = 48 * 60;
 const VLAT_OFFSET = 10 * 3600e3;  // Vladivostok is UTC+10 all year
@@ -456,6 +459,8 @@ function phoneText(value, typing = false) {
   return ["+7", d.slice(1, 4), [d.slice(4, 7), d.slice(7, 9), d.slice(9)].filter(Boolean).join("-")].filter(Boolean).join(" ");
 }
 const PHONE_TEXT = phoneText(PHONE);
+const cafeLinks = () => `<span class="cafe-links"><a href="tel:${PHONE}">${PHONE_TEXT}</a>
+  <a href="${INSTAGRAM_URL}" target="_blank" rel="noopener noreferrer">Instagram</a></span>`;
 const guestPhone = () => S.session?.email?.endsWith(GUEST_DOMAIN) ? S.session.email.slice(0, -GUEST_DOMAIN.length) : null;
 
 const STREET_TYPE_PREFIX = new RegExp(`^(?:${STREET_TYPES})\\s+`);
@@ -739,13 +744,11 @@ function available(id, flavor, variant) {
 }
 const itemAvailable = (item) => offeredVariants(item).some(v => item.flavors?.length
   ? item.flavors.some(f => available(item.id, f.id, v)) : available(item.id, null, v));
-const photoUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/${S.photos[id]}` : (PHOTOS.has(id) ? `photos/${id}.jpg` : null);
+const photoUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/${S.photos[id]}` : null;
 // The small copy for lists (about 20 KB instead of 200): "t/<path>" next to the photo; older uploads fall back to the big one.
-const thumbUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/t/${S.photos[id]}` : (PHOTOS.has(id) ? `photos/t/${id}.jpg` : null);
+const thumbUrl = (id) => S.photos[id] ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/t/${S.photos[id]}` : null;
 const promoPhotoUrl = (path) => /^promo-posts\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(path)
   ? `${SUPABASE_URL}/storage/v1/object/public/menu-photos/${path}` : null;
-const PHOTOS = new Set(store.get("bundledPhotos", []));
-let PHOTO_CREDITS = {};
 
 let photoRequest;
 function loadPhotos() {
@@ -1273,28 +1276,31 @@ function syncPromoPhoto(image) {
   const hasPhoto = image.complete && image.naturalWidth > 0;
   image.closest(".news-card, .promo-sheet")?.classList.toggle("without-promo-photo", !hasPhoto);
 }
-function onNewsPhoto(event) {
+function syncDishPhoto(image) {
+  image.toggleAttribute("data-loaded", image.complete && image.naturalWidth > 0);
+}
+
+const failedDishPhotos = new WeakMap();
+function onPhotoEvent(event) {
   const image = event.target;
   if (!(image instanceof HTMLImageElement)) return;
   if (image.hasAttribute("data-promo-photo")) syncPromoPhoto(image);
-  else if (event.type === "error" && (image.dataset.newsPhoto || image.dataset.menuPhoto)) {
-    const sources = JSON.parse(image.dataset.newsPhoto || image.dataset.menuPhoto);
-    const next = sources[sources.indexOf(image.getAttribute("src")) + 1];
+  else if (image.dataset.dishPhoto) {
+    syncDishPhoto(image);
+    if (event.type !== "error") return;
+    const sources = JSON.parse(image.dataset.dishPhoto);
+    const failed = failedDishPhotos.get(image) || new Set();
+    failed.add(image.currentSrc || image.src);
+    failedDishPhotos.set(image, failed);
+    const next = sources.find(source => !failed.has(new URL(source, document.baseURI).href));
     if (next) {
       image.removeAttribute("srcset");
       image.src = next;
-    }
-    else {
-      const placeholder = document.createElement("div");
-      placeholder.className = image.className;
-      placeholder.textContent = "DAD";
-      if (image.closest("#item-photo")) placeholder.classList.add("photo-placeholder");
-      image.replaceWith(placeholder);
-    }
+    } else image.remove();
   }
 }
-$app.addEventListener("load", onNewsPhoto, true);
-$app.addEventListener("error", onNewsPhoto, true);
+$app.addEventListener("load", onPhotoEvent, true);
+$app.addEventListener("error", onPhotoEvent, true);
 const ICONS = {
   menu: '<path d="M8.1 13.34l2.83-2.83L3.91 3.5a4 4 0 000 5.66l4.19 4.18zm6.78-1.81c1.53.71 3.68.21 5.27-1.38 1.91-1.91 2.28-4.65.81-6.12-1.46-1.46-4.2-1.1-6.12.81-1.59 1.59-2.09 3.74-1.38 5.27L3.7 19.87l1.41 1.41L12 14.41l6.88 6.88 1.41-1.41L13.41 13l1.47-1.47z"/>',
   order: '<path d="M18 6h-2c0-2.21-1.79-4-4-4S8 3.79 8 6H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6-2c1.1 0 2 .9 2 2h-4c0-1.1.9-2 2-2zm6 16H6V8h2v2c0 .55.45 1 1 1s1-.45 1-1V8h4v2c0 .55.45 1 1 1s1-.45 1-1V8h2v12z"/>',
@@ -1309,20 +1315,23 @@ function tabs() {
   };
   return `<nav class="tabs">${b("menu", t("Меню", "Menu"))}${b("order", t("Заказ", "Order"))}${b("account", t("Аккаунт", "Account"))}</nav>`;
 }
-function thumb(id, cls = "thumb", card = false) {
-  const u = thumbUrl(id);
+function dishPhoto(cls, candidates, { alt = "", lazy = true, srcset = "", id = "" } = {}) {
+  const sources = [...new Set(candidates.filter(Boolean))];
+  const image = sources.length ? `<img src="${esc(sources[0])}" data-dish-photo="${esc(JSON.stringify(sources))}"
+    alt="${esc(alt)}" ${lazy ? 'loading="lazy"' : ""} decoding="async"${srcset}>` : "";
+  return `<div class="${cls} photo-frame"${id ? ` id="${id}"` : ""}>${image}<span aria-hidden="true">DAD</span></div>`;
+}
+
+function thumb(id, card = false) {
+  const small = thumbUrl(id);
   const full = photoUrl(id);
-  const sources = [...new Set([u, full, ...(PHOTOS.has(id) ? [`photos/t/${id}.jpg`, `photos/${id}.jpg`] : [])].filter(Boolean))];
   // Menu cards on a big screen take the full photo; the small copy is for the phone list.
-  const set = card ? ` srcset="${esc(u)} 320w, ${esc(full)} 1200w" sizes="(min-width: 700px) 300px, 106px"` : "";
-  return u ? `<img class="${cls}" src="${esc(u)}"${set} data-menu-photo="${esc(JSON.stringify(sources))}" alt="" loading="lazy" decoding="async">` : `<div class="${cls}">DAD</div>`;
+  const srcset = card && full ? ` srcset="${esc(small)} 320w, ${esc(full)} 1200w" sizes="(min-width: 700px) 300px, 106px"` : "";
+  return dishPhoto("thumb", [small, full], { srcset });
 }
 function newsThumb(id) {
   const override = id + ":news";
-  const bundled = PHOTOS.has(id) ? [`photos/${id}.jpg`, `photos/t/${id}.jpg`] : [];
-  const sources = [...new Set([photoUrl(override), thumbUrl(override), photoUrl(id), thumbUrl(id), ...bundled].filter(Boolean))];
-  if (!sources.length) return '<div class="news-photo">DAD</div>';
-  return `<img class="news-photo" src="${esc(sources[0])}" data-news-photo="${esc(JSON.stringify(sources))}" alt="" loading="lazy" decoding="async">`;
+  return dishPhoto("news-photo", [photoUrl(override), thumbUrl(override), photoUrl(id), thumbUrl(id)]);
 }
 function menuPrice(item, v, ok) {
   // Sorts with their own price: always «от» the cheapest, «от 450 ₽».
@@ -1409,22 +1418,13 @@ function itemRow(item) {
   const meta = v.unit === "pc" ? "" : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
   const short = shortItemDescription(item);
   const fresh = S.freshItems.includes(item);
-  return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, "thumb", true)}
+  return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, true)}
     <div class="row-content"><div class="info">${fresh ? `<span class="badge">${newLabel()}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
       ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
     ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${priceLabel(p, from)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
 }
 function topBar(right = "") {
   return `<div class="top"><button class="lang left" data-act="lang">${S.lang.toUpperCase()}</button><div class="brand"><div class="logo">DAD</div><small>dreams and dreamers</small></div><div class="right">${right}</div></div>`;
-}
-
-function renderPhotoCredits() {
-  const credits = Object.entries(PHOTO_CREDITS).flatMap(([id, credit]) => {
-    const item = findItem(id);
-    if (!item || S.photos[id] || typeof credit?.url !== "string" || !credit.url.startsWith("https://commons.wikimedia.org/wiki/")) return [];
-    return [`<li><a href="${esc(credit.url)}" target="_blank" rel="noopener">${esc(L(item.name))}</a> · ${esc(credit.author)} · ${esc(credit.license)}</li>`];
-  });
-  return credits.length ? `<details><summary>${t("Авторы фото", "Photo credits")}</summary><ul>${credits.join("")}</ul></details>` : "";
 }
 
 function renderMenu() {
@@ -1444,14 +1444,13 @@ function renderMenu() {
     const section = S.menu.sections.find(s => s.id === S.section) || S.menu.sections[0];
     body = `<h1>${t("Меню", "Menu")}</h1><p class="sub">${t("Азиатская кондитерская и кофейня", "Asian patisserie & coffee")}</p>
       <p id="menu-hours" class="status ${isOpen() ? "" : "closed"}">${hoursStatus()}</p>
-      <p class="status"><a href="tel:${PHONE}" style="color:inherit">${PHONE_TEXT}</a></p>
+      <p class="status">${cafeLinks()}</p>
       ${renderNewsRail()}
       <div class="sections">${S.menu.sections.map(s => `<button class="${s.id === section.id ? "on" : ""}" data-section="${s.id}">${esc(L(s.title))}</button>`).join("")}</div>
       <div class="chips">${section.categories.filter(c => c.items.length).map(c => `<button class="chip" data-cat="${c.id}">${esc(L(c.title))}</button>`).join("")}</div>
       ${section.categories.filter(c => c.items.length).map(c => `<div class="heading" id="cat-${c.id}"><h2 class="word-label">${productText(L(c.title))}</h2><span>${t("Ккал / Б / Ж / У", "Kcal / P / F / C")}</span></div><div class="items">${c.items.map(itemRow).join("")}</div>`).join("")}
       ${installHint()}
-      <footer>${t("КБЖУ рассчитаны по техкартам; при аллергии уточните состав у бариста.", "Nutrition is calculated from recipe cards; if you have an allergy, please check with the barista.")}
-        ${renderPhotoCredits()}</footer>`;
+      <footer>${t("КБЖУ рассчитаны по техкартам; при аллергии уточните состав у бариста.", "Nutrition is calculated from recipe cards; if you have an allergy, please check with the barista.")}</footer>`;
   }
   return `<div class="page wide">${topBar()}${search}${body}</div>`;
 }
@@ -1555,12 +1554,10 @@ function renderItem() {
   const groups = [...new Set((item.flavors || []).map(f => JSON.stringify(f.group || null)))].map(g => JSON.parse(g));
   const al = (list) => list.map(a => ALLERGENS[a][S.lang === "ru" ? 0 : 1].toLowerCase()).join(", ");
   // Each flavor can have its own photo (photo id "<item>:<flavor>"); the item's photo until it is uploaded.
-  const fp = st.flavor && item.id + ":" + st.flavor, photo = photoUrl(fp && S.photos[fp] ? fp : item.id);
-  const photoSources = [...new Set([photo, photoUrl(item.id), PHOTOS.has(item.id) ? `photos/${item.id}.jpg` : null].filter(Boolean))];
+  const flavorPhoto = st.flavor && item.id + ":" + st.flavor;
+  const photoSources = [photoUrl(flavorPhoto), thumbUrl(flavorPhoto), photoUrl(item.id), thumbUrl(item.id)];
   return `<div class="sheet${inCart ? " has-cart-summary" : ""}" id="sheet"><button class="close" data-act="close" aria-label="${t("Назад", "Back")}">←</button>
-    <div class="item-photo" id="item-photo">${photo
-      ? `<img class="hero" src="${esc(photo)}" data-menu-photo="${esc(JSON.stringify(photoSources))}" alt="${esc(L(item.name))}">`
-      : '<div class="hero photo-placeholder">DAD</div>'}</div>
+    ${dishPhoto("item-photo hero", photoSources, { id: "item-photo", alt: L(item.name), lazy: false })}
     <div class="body stack">
       <div><h3 class="item-copy item-title">${productText(L(item.name).replace(/(^|\s)([авиксоу]) +(?=[\p{L}\p{N}])/giu, "$1$2\u00A0"))}</h3>${S.lang === "ru" ? `<div class="muted item-copy item-subtitle">${productText(item.name.en)}</div>` : ""}
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
@@ -1994,7 +1991,7 @@ function renderResolve(o) {
       ${alts(l).map(a => `<button class="chip word-chip word-label ${S.choice[i] === a.id ? "on" : ""}" data-choice="${i}|${a.id}">${productText(L(a.name))}</button>`).join("")}</div></div>`
     : `<div class="word-label">${lineText(l)} ✓${orderItemNotes(l)}</div>`).join("")}
     ${refundOnly
-      ? `<div class="note">${t("Выберите замену или свяжитесь с кофейней для возврата.", "Choose a replacement or contact the café for a refund.")} <a href="tel:${PHONE}">${PHONE_TEXT}</a></div>`
+      ? `<div class="note">${t("Выберите замену или свяжитесь с кофейней для возврата.", "Choose a replacement or contact the café for a refund.")} ${cafeLinks()}</div>`
       : `<button class="btn" data-act="resolve">${t("Готово — на кухню", "Done — send to the kitchen")}</button>
          <div class="note">${t("Если замена дешевле или без замены, разницу вернут при выдаче.", "If the replacement costs less, or you skip it, the difference is refunded at pickup.")}</div>`}
     ${earlySbp && !refundOnly ? `<div class="note">${t("Для отмены оплаченного заказа обратитесь к бариста.", "Contact the barista to cancel an order after paying.")}</div>` : ""}
@@ -2037,8 +2034,8 @@ function render() {
     const next = document.createElement("div"); next.id = "app"; next.innerHTML = html;
     morphdom($app, next, { onBeforeElUpdated: (from, to) =>
       !(from === document.activeElement && ["INPUT", "TEXTAREA"].includes(from.tagName)) &&
-      !(from.dataset.newsPhoto && from.dataset.newsPhoto === to.dataset.newsPhoto && from.complete && from.naturalWidth > 0) &&
-      !(from.dataset.menuPhoto && from.dataset.menuPhoto === to.dataset.menuPhoto && from.complete && from.naturalWidth > 0) &&
+      !(from.dataset.dishPhoto && from.dataset.dishPhoto === to.dataset.dishPhoto
+        && from.alt === to.alt && from.complete && from.naturalWidth > 0) &&
       !(from.id === "qr" && from.dataset.link === to.dataset.link) && !from.isEqualNode(to) });
   } else {
     $app.innerHTML = html;
@@ -2053,6 +2050,7 @@ function render() {
     if (categories && categoryScroll != null) categories.scrollLeft = categoryScroll;
   }
   for (const image of $app.querySelectorAll("img[data-promo-photo]")) syncPromoPhoto(image);
+  for (const image of $app.querySelectorAll("img[data-dish-photo]")) syncDishPhoto(image);
   document.documentElement.lang = S.lang;
   const promoSheet = document.getElementById("promo-sheet");
   const itemSheet = document.getElementById("sheet");
@@ -2578,17 +2576,6 @@ document.addEventListener("click", async (e) => {
   void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
   void loadPhotos();
   void loadPromoPosts().then(ok => { if (!ok) setTimeout(loadPromoPosts, 3000); });
-  void fetch("photo_credits.json").then(r => r.json()).then(credits => {
-    PHOTO_CREDITS = credits;
-    for (const id of Object.keys(credits)) PHOTOS.add(id);
-    if (S.bundled) render();
-  }).catch(() => {});
-  void fetch("photos.json").then(r => r.json()).then(ids => {
-    if (!Array.isArray(ids)) return;
-    for (const id of ids) PHOTOS.add(id);
-    store.set("bundledPhotos", [...PHOTOS]);
-    if (S.bundled) render();
-  }).catch(() => {});
   let linkedOpened = false;
   const openInitialItem = () => {
     if (linkedOpened) return;
