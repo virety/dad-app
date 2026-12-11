@@ -13,6 +13,7 @@ const SLOT_MINUTES = 15, PREORDER_LEAD_MINUTES = 30, PREORDER_DAYS = 2, DELIVERY
 const CAKE_PREORDER_DAYS = 8, CAKE_PREORDER_LEAD_MINUTES = 48 * 60;
 const VLAT_OFFSET = 10 * 3600e3;  // Vladivostok is UTC+10 all year
 const POLL_MS = 5000;
+const PHONE_CHECK_TIMEOUT = 30 * 60e3;
 
 const ALLERGENS = {
   gluten: ["Глютен", "Gluten"], crustaceans: ["Ракообразные", "Crustaceans"], molluscs: ["Моллюски", "Molluscs"],
@@ -85,7 +86,7 @@ const S = {
   checkout: { name: store.get("name", ""), comment: "", later: false, day: 0, slot: null,
     fulfillment: "pickup", address: store.get("deliveryAddress", null) || migrateDeliveryAddress(store.get("address", "")),
     payment: store.get("payment", "card") === "cash" ? "cash" : "card", sbpEarlyAccess: false, busy: false, error: null },
-  account: { mode: "signin", phone: "", name: "", password: "", busy: false, error: null, code: null, checked: null },
+  account: { mode: "signin", phone: "", name: "", password: "", busy: false, error: null, attempt: null },
   streets: [], streetPicker: { open: false, index: -1 },
   dessertPush: { registration: null, key: null, subscription: null, busy: false, issue: null, pendingItem: null },
   bot: null,  // Telegram bot that confirms phones (settings telegram_bot), once phone_check is on
@@ -251,6 +252,7 @@ const sessionManager = createSessionManager(S, {
     S.checkout.busy = false;
     S.checkout.sbpEarlyAccess = false;
     setRef(null);
+    setAccountMode("signin");
   },
   onExpire: render,
 });
@@ -1214,18 +1216,19 @@ function renderItem() {
  */
 function accountForm() {
   const a = S.account, signingIn = a.mode === "signin";
-  const fields = signingIn || Boolean(S.bot && a.checked);
+  const checked = a.attempt?.phone;
+  const fields = signingIn || Boolean(S.bot && checked);
   const ok = signingIn || (fields && a.password.length >= 6 && (a.mode !== "register" || a.name.trim()));
   return `<div class="stack">
     <div class="wrap"><button class="chip ${a.mode === "signin" ? "on" : ""}" data-act="signin-mode">${t("Вход", "Sign in")}</button>
       <button class="chip ${a.mode === "register" ? "on" : ""}" data-act="register-mode">${t("Регистрация", "Register")}</button></div>
     ${signingIn ? `<input class="field" id="a-phone" autocapitalize="off" autocomplete="username" placeholder="${t("Телефон или логин", "Phone or login")}" value="${esc(a.phone)}">`
       : !S.bot ? `<p class="note warn">${t("Подтверждение номера через Telegram сейчас недоступно. Попробуйте чуть позже.", "Phone verification through Telegram is unavailable. Please try again later.")}</p>`
-      : !a.checked ? `<div style="font-weight:600;font-size:14px">${a.mode === "reset" ? t("Чтобы задать новый пароль, подтвердите номер в Telegram: бот DAD попросит поделиться номером.", "To set a new password, confirm your phone in Telegram: the DAD bot asks you to share it.")
+      : !checked ? `<div style="font-weight:600;font-size:14px">${a.mode === "reset" ? t("Чтобы задать новый пароль, подтвердите номер в Telegram: бот DAD попросит поделиться номером.", "To set a new password, confirm your phone in Telegram: the DAD bot asks you to share it.")
           : t("Подтвердите номер в Telegram: бот DAD попросит поделиться номером — это одно нажатие.", "Confirm your phone in Telegram: the DAD bot asks you to share it — one tap.")}</div>
-        <button class="btn" data-act="telegram">${a.code ? t("Открыть Telegram ещё раз", "Open Telegram again") : t("Подтвердить в Telegram", "Confirm in Telegram")}</button>
-        ${a.code ? `<div class="note">${t("Ждём подтверждения… Нажмите в боте «Поделиться номером» и вернитесь сюда.", "Waiting… Tap “Share phone number” in the bot and come back here.")}</div>` : ""}`
-      : `<div style="font-weight:700">✓ ${t("Номер подтверждён:", "Phone confirmed:")} ${esc(phoneText(a.checked))}</div>`}
+        <button class="btn" data-act="telegram">${a.attempt ? t("Открыть Telegram ещё раз", "Open Telegram again") : t("Подтвердить в Telegram", "Confirm in Telegram")}</button>
+        ${a.attempt ? `<div class="note">${t("Ждём подтверждения… Нажмите в боте «Поделиться номером» и вернитесь сюда.", "Waiting… Tap “Share phone number” in the bot and come back here.")}</div>` : ""}`
+      : `<div style="font-weight:700">✓ ${t("Номер подтверждён:", "Phone confirmed:")} ${esc(phoneText(checked))}</div>`}
     ${a.mode === "register" && fields ? `<input class="field" id="a-name" autocomplete="given-name" placeholder="${t("Имя", "Name")}" value="${esc(a.name)}">` : ""}
     ${fields ? `<input class="field" id="a-pass" type="password" autocomplete="${a.mode === "signin" ? "current-password" : "new-password"}" placeholder="${a.mode === "reset" ? t("Новый пароль (от 6 символов)", "New password (6+ characters)") : t("Пароль (от 6 символов)", "Password (6+ characters)")}" value="${esc(a.password)}">` : ""}
     ${a.error ? `<div class="warn small" style="font-weight:600">${esc(a.error)}</div>` : ""}
@@ -1704,15 +1707,38 @@ const errorText = (e) => ({
   sbp_cancel_contact: t("Для отмены после отметки об оплате обратитесь к бариста.", "Contact the barista to cancel after marking the order as paid."),
 }[e.code] || t("Не получилось, попробуйте ещё раз", "Something went wrong, please try again"));
 
-/** Polls which phone Telegram confirmed for the code (the guest shares the contact with the bot). */
-async function waitForPhone(code) {
-  for (let i = 0; i < 900 && S.account.code === code && !S.account.checked; i++) {
-    try {
-      const phone = await rpc("checked_phone", { p_code: code });
-      if (S.account.code !== code) return;
-      if (phone) { S.account.checked = phone; render(); return; }
-    } catch {}
-    await new Promise(r => setTimeout(r, 2000));
+function setAccountMode(mode) {
+  S.account = { ...S.account, mode, attempt: null, password: "", busy: false, error: null };
+}
+
+function retryPhoneCheck(account) {
+  account.attempt = null;
+  account.error = t("Подтвердите номер в Telegram ещё раз", "Please confirm the phone in Telegram again", "请在 Telegram 中重新验证手机号");
+}
+
+async function waitForPhone(account, attempt) {
+  if (attempt.polling) return;
+  attempt.polling = true;
+  const isActive = () => S.account === account && account.attempt === attempt && !attempt.phone;
+  try {
+    while (isActive()) {
+      if (Date.now() >= attempt.expiresAt) {
+        retryPhoneCheck(account);
+        render();
+        return;
+      }
+      const phone = await boundedRequest(signal => rpc("checked_phone", { p_code: attempt.code }, undefined, signal)).catch(() => null);
+      if (!isActive()) return;
+      if (Date.now() >= attempt.expiresAt) continue;
+      if (typeof phone === "string" && /^\d{10,15}$/.test(phone)) {
+        attempt.phone = phone;
+        render();
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  } finally {
+    attempt.polling = false;
   }
 }
 
@@ -2013,55 +2039,65 @@ document.addEventListener("click", async (e) => {
     case "asap": c.later = false; render(); break;
     case "later": c.later = true; render(); break;
     case "signin-mode": case "register-mode": case "reset-mode":
-      Object.assign(a, { mode: d.act.split("-")[0], error: null, code: null, checked: null, password: "" }); render(); break;
+      setAccountMode(d.act.split("-")[0]); render(); break;
     case "telegram": {
-      if (!S.bot || a.mode === "signin") break;
-      a.code ||= crypto.randomUUID();
-      window.open(`https://t.me/${S.bot}?start=${a.code}`, "_blank");
-      render(); waitForPhone(a.code); break;
+      if (!S.bot || a.mode === "signin" || a.busy || S.session) break;
+      if (!a.attempt || Date.now() >= a.attempt.expiresAt) {
+        const prefix = a.mode === "register" ? "reg-" : "";
+        a.attempt = { code: prefix + crypto.randomUUID(), expiresAt: Date.now() + PHONE_CHECK_TIMEOUT, phone: null, polling: false };
+      }
+      a.error = null;
+      window.open(`https://t.me/${S.bot}?start=${a.attempt.code}`, "_blank", "noopener");
+      render();
+      void waitForPhone(a, a.attempt);
+      break;
     }
     case "auth": {
-      if (a.busy) break;
-      if (a.mode !== "signin" && (!S.bot || !a.checked)) break;
-      // What is in the fields now (autofill), not only what was typed.
+      if (a.busy || S.session) break;
+      const { mode, attempt } = a;
+      if (mode !== "signin") {
+        if (!S.bot || !attempt?.phone) break;
+        if (Date.now() >= attempt.expiresAt) { retryPhoneCheck(a); render(); break; }
+      }
+      // Safari may fill these fields without an input event.
       a.phone = document.getElementById("a-phone")?.value ?? a.phone;
       a.password = document.getElementById("a-pass")?.value || a.password;
-      if (a.mode === "signin" && (!a.phone.trim() || !a.password)) { a.error = t("Введите телефон или логин и пароль", "Enter the phone or login and the password"); render(); break; }
+      const name = (document.getElementById("a-name")?.value ?? a.name).trim();
+      const password = a.password;
+      if (mode === "signin" && (!a.phone.trim() || !password)) { a.error = t("Введите телефон или логин и пароль", "Enter the phone or login and the password"); render(); break; }
       a.busy = true; a.error = null; render();
-      const generation = sessionManager.generation, mode = a.mode, password = a.password;
-      // Sign-in takes a phone or a login: «root» means root@dad.cafe.
+      const generation = sessionManager.generation;
+      const isCurrent = () => S.account === a && sessionManager.generation === generation;
       const text = a.phone.trim(), phoneLike = /^[\d+()\s-]+$/.test(text), dd = digits(text);
-      const email = a.mode !== "signin" ? a.checked + GUEST_DOMAIN
+      const email = mode !== "signin" ? attempt.phone + GUEST_DOMAIN
         : text.includes("@") ? text.toLowerCase() : phoneLike && dd.length >= 10 && dd.length <= 15 ? dd + GUEST_DOMAIN : text.toLowerCase() + "@dad.cafe";
       try {
         if (mode === "reset") {
           const res = await boundedRequest(signal => api("/functions/v1/telegram",
-            { method: "POST", body: { action: "reset", code: a.code, password }, signal }));
+            { method: "POST", body: { action: "reset", code: attempt.code, password }, signal }));
           if (!res.phone) throw Object.assign(new Error(), { text: res.error || "" });
         }
-        if (generation !== sessionManager.generation) return;
+        if (!isCurrent()) return;
         const data = await boundedRequest(signal => mode === "register"
-          ? api("/auth/v1/signup", { method: "POST", body: { email, password, data: { name: a.name.trim() } }, signal })
+          ? api("/auth/v1/signup", { method: "POST", body: { email, password, data: { name, phone_check_code: attempt.code } }, signal })
           : api("/auth/v1/token?grant_type=password", { method: "POST", body: { email, password }, signal }));
-        if (generation !== sessionManager.generation) return;
+        if (!isCurrent()) return;
         const session = parseSession(data);
         if (!session.access || !session.refresh || !session.id) throw Object.assign(new Error(), { text: "signup_disabled" });
         saveSession(session);
         if (!c.name) { c.name = S.session.name; store.set("name", c.name); }
-        a.password = "";
-        a.busy = false; render();
+        render();
         if (mode === "signin") void checkStaffRole(true);
         void refreshMyOrders().then(() => { if (S.tab === "account" || S.tab === "order") render(); });
         return;
       } catch (err) {
-        if (generation !== sessionManager.generation) return;
+        if (!isCurrent()) return;
         const text = err.text || "";
-        const needsPhoneCheck = a.mode !== "signin" && /not_checked|Database error saving/.test(text);
-        if (needsPhoneCheck) { a.code = null; a.checked = null; }
-        a.error = authUnavailable(err) ? t("Сервер пока не отвечает. Попробуйте ещё раз.", "The server is taking too long. Try again.", "服务器暂未响应，请重试。")
-          : needsPhoneCheck ? t("Подтвердите номер в Telegram ещё раз", "Please confirm the phone in Telegram again")
+        const needsPhoneCheck = mode !== "signin" && /not_checked|Database error saving/i.test(text);
+        if (needsPhoneCheck) retryPhoneCheck(a);
+        else a.error = authUnavailable(err) ? t("Сервер пока не отвечает. Попробуйте ещё раз.", "The server is taking too long. Try again.", "服务器暂未响应，请重试。")
           : /no_account/.test(text) ? t("Этот номер ещё не зарегистрирован", "This number is not registered yet")
-          : a.mode === "signin" ? t("Неверный телефон, логин или пароль", "Wrong phone, login or password")
+          : mode === "signin" ? t("Неверный телефон, логин или пароль", "Wrong phone, login or password")
           : /signup_disabled|email_provider_disabled/.test(text) ? t("Регистрация на сервере выключена", "Sign-ups are off on the server")
           : /already/i.test(text) ? t("Этот номер уже зарегистрирован — войдите", "This phone is already registered — sign in")
           : /password/i.test(text) ? t("Пароль — минимум 6 символов", "The password needs at least 6 characters")
@@ -2167,7 +2203,6 @@ document.addEventListener("click", async (e) => {
     const rotated = Boolean(session && session.id === S.session?.id);
     saveSession(session, { rotated, persist: false });
     if (rotated) return;
-    S.account.busy = false;
     render();
     if (S.session && !guestPhone()) void checkStaffRole();
     void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });

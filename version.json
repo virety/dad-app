@@ -1,8 +1,8 @@
 {
- "versionCode": 75,
- "versionName": "2.0.13",
- "notes": "Упрощена структура приложения и обслуживания веб-версии. Проверены вход, меню и работа с заказами.",
- "apk": "https://github.com/virety/dad-app/releases/download/v2.0.13/DAD.apk",
+ "versionCode": 76,
+ "versionName": "2.0.14",
+ "notes": "Подтверждение в Telegram привязано к регистрации. Уточнены серверные права персонала на заказы. Android очищает ссылку на активный заказ при отзыве сессии.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v2.0.14/DAD.apk",
  "size": 23014926,
  "date": "2026-12-12"
 }
