@@ -182,17 +182,14 @@
   @keyframes up { from { transform: translateY(24px); opacity: 0; } }
   .sheet .hero { width: calc(100% - 24px); height: 320px; margin: calc(var(--safe-t) + 12px) auto 0;
     border-radius: 28px; object-fit: cover; display: block; background: var(--tint); }
-  .hero-button { display: block; position: relative; width: calc(100% - 24px); max-width: 640px;
+  .item-photo { width: calc(100% - 24px); max-width: 640px;
     margin: calc(var(--safe-t) + 12px) auto 0; border-radius: 28px; overflow: hidden; touch-action: pan-y; }
-  .sheet .hero-button .hero { width: 100%; height: clamp(270px, 52svh, 520px); margin: 0; cursor: pointer; }
-  .photo-dialog { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
-    position: fixed; inset: 0; z-index: 50; color: #fff; background: #121423; }
-  .photo-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); padding-bottom: var(--safe-b); }
-  .photo-dialog::backdrop { background: #121423; }
-  .photo-dialog-header { display: flex; justify-content: flex-end; padding: calc(var(--safe-t) + 8px) 12px 6px; }
-  .photo-dialog button { width: 44px; min-height: 44px; border: 1px solid rgba(255,255,255,.6); border-radius: 50%; font-size: 23px; }
-  .photo-stage { position: relative; min-height: 0; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
-  .photo-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+  .sheet .item-photo .hero { width: 100%; height: clamp(270px, 52svh, 520px); margin: 0; }
+  .item-photo img { transition: transform .22s ease-out; }
+  .item-photo .photo-placeholder { display: grid; place-items: center; font-size: 32px; }
+  @media (prefers-reduced-motion: reduce) {
+    .item-photo img { transition: none; }
+  }
   .promo-sheet { overscroll-behavior: contain; }
   .promo-sheet .hero { width: min(calc(100% - 24px), 640px, 116vh); height: auto; aspect-ratio: 16 / 9; object-fit: fill; }
   .promo-sheet.without-promo-photo .hero { display: none; }
@@ -273,7 +270,7 @@
     .page.wide .search { max-width: 720px; margin-left: auto; margin-right: auto; }
     .sheet { background: rgba(40,54,154,.25); }
     .sheet .hero, .sheet .body { max-width: 640px; background: var(--bg); }
-    .sheet .hero, .sheet .hero-button { margin-top: 24px; }
+    .sheet .hero, .sheet .item-photo { margin-top: 24px; }
     .sheet { cursor: pointer; } .sheet .hero, .sheet .body { cursor: auto; }
     .sheet .body { padding-left: 24px; padding-right: 24px; min-height: calc(100vh - 344px); }
   }
@@ -1207,6 +1204,7 @@ function openItemDetail(id, trigger = null, record = true) {
 
 function dismissItemDetail() {
   const id = S.item?.id;
+  finishItemPinch();
   S.item = null;
   S.extras = null;
   render();
@@ -1221,135 +1219,54 @@ function closeItemDetail() {
   else dismissItemDetail();
 }
 
-let activePhotoViewer = null;
-function openPhotoViewer(trigger, record = true) {
-  if (activePhotoViewer) return;
-  const dialog = document.createElement("dialog");
-  const closeLabel = t("Закрыть фото", "Close photo", "关闭照片");
-  dialog.className = "photo-dialog";
-  dialog.setAttribute("aria-label", t("Просмотр фото", "Photo viewer", "查看照片"));
-  dialog.innerHTML = `<div class="photo-dialog-header"><button aria-label="${closeLabel}" autofocus>×</button></div>
-    <div class="photo-stage" tabindex="0"><img src="${esc(trigger.querySelector("img").src)}" alt="${esc(trigger.dataset.photoName)}"></div>`;
-  document.body.appendChild(dialog);
-  const image = dialog.querySelector("img"), stage = image.parentElement;
-  const close = dialog.querySelector("button");
-  const points = new Map();
-  let scale = 1, x = 0, y = 0;
-  function draw() {
-    const { clientWidth: width, clientHeight: height } = stage;
-    const ratio = Math.min(width / (image.naturalWidth || width || 1), height / (image.naturalHeight || height || 1));
-    const xLimit = Math.max(0, ((image.naturalWidth || width) * ratio * scale - width) / 2);
-    const yLimit = Math.max(0, ((image.naturalHeight || height) * ratio * scale - height) / 2);
-    x = Math.max(-xLimit, Math.min(xLimit, x));
-    y = Math.max(-yLimit, Math.min(yLimit, y));
-    image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-  }
-  function zoom(target, originX = 0, originY = 0, panX = 0, panY = 0) {
-    const next = Math.max(1, Math.min(4, target));
-    x = originX + (x - originX) * next / scale + panX;
-    y = originY + (y - originY) * next / scale + panY;
-    scale = next;
-    draw();
-  }
-  function movePointer(event) {
-    const old = points.get(event.pointerId);
-    if (!old) return;
-    const next = { x: event.clientX, y: event.clientY };
-    const other = [...points].find(([id]) => id !== event.pointerId)?.[1];
-    points.set(event.pointerId, next);
-    const panX = next.x - old.x, panY = next.y - old.y;
-    if (!other) { x += panX; y += panY; draw(); return; }
-    const previousDistance = Math.hypot(old.x - other.x, old.y - other.y);
-    if (!previousDistance) return;
-    const rect = stage.getBoundingClientRect();
-    zoom(scale * Math.hypot(next.x - other.x, next.y - other.y) / previousDistance,
-      (old.x + other.x - rect.width) / 2 - rect.left, (old.y + other.y - rect.height) / 2 - rect.top, panX / 2, panY / 2);
-  }
-  activePhotoViewer = {
-    dismiss() {
-      window.removeEventListener("resize", draw);
-      dialog.remove();
-      activePhotoViewer = null;
-      document.getElementById("item-photo")?.focus({ preventScroll: true });
-    },
-  };
-  const closeViewer = () => window.history.state?.dadPhoto ? window.history.back() : activePhotoViewer?.dismiss();
-  close.addEventListener("click", closeViewer);
-  dialog.addEventListener("cancel", event => { event.preventDefault(); closeViewer(); });
-  stage.addEventListener("pointerdown", event => {
-    if (points.size >= 2) return;
-    points.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    stage.setPointerCapture(event.pointerId);
-  });
-  stage.addEventListener("pointermove", movePointer);
-  stage.addEventListener("lostpointercapture", event => points.delete(event.pointerId));
-  stage.addEventListener("keydown", event => {
-    if (event.key === "+" || event.key === "=") zoom(scale * 1.4);
-    else if (event.key === "-") zoom(scale / 1.4);
-    else if (event.key === "0") zoom(1);
-    else return;
-    event.preventDefault();
-  });
-  image.addEventListener("load", draw);
-  window.addEventListener("resize", draw);
-  if (record) window.history.pushState({ ...window.history.state, dadItem: S.item.id, dadPhoto: true }, "");
-  if (dialog.showModal) dialog.showModal();
-  else dialog.open = true;
-  draw();
-}
-
-const photoScales = new WeakMap();
 let itemPinch = null;
-let pinchEndedAt = -Infinity;
 function fingerPair(touches, rect) {
   const a = touches[0], b = touches[1];
   return { distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
     x: (a.clientX + b.clientX - rect.width) / 2 - rect.left,
     y: (a.clientY + b.clientY - rect.height) / 2 - rect.top };
 }
+
 $app.addEventListener("touchstart", event => {
+  if (event.touches.length !== 2) { finishItemPinch(); return; }
   const wrapper = event.target.closest("#item-photo");
-  if (!wrapper || activePhotoViewer || event.touches.length !== 2
-      || !Array.from(event.touches).every(touch => wrapper.contains(touch.target))) return;
+  if (!wrapper || !Array.from(event.touches).every(touch => wrapper.contains(touch.target))) return;
   const image = wrapper.querySelector("img");
-  const source = image.src;
-  const saved = photoScales.get(image);
-  const base = saved?.source === source ? saved : { scale: 1, x: 0, y: 0 };
-  itemPinch = { wrapper, image, source, base, start: fingerPair(event.touches, wrapper.getBoundingClientRect()) };
-  event.preventDefault();
+  if (!image?.naturalWidth) return;
+  const start = fingerPair(event.touches, wrapper.getBoundingClientRect());
+  if (start.distance < 1) return;
+  itemPinch = { wrapper, image, source: image.src, start };
+  image.style.transition = "none";
+  if (event.cancelable) event.preventDefault();
 }, { passive: false });
 $app.addEventListener("touchmove", event => {
   if (!itemPinch || event.touches.length !== 2) return;
-  const { wrapper, image, source, base, start } = itemPinch;
-  if (!wrapper.isConnected || image.src !== source || start.distance < 1) return;
-  event.preventDefault();
+  const { wrapper, image, source, start } = itemPinch;
+  if (!wrapper.isConnected || !image.isConnected || image.src !== source) { finishItemPinch(); return; }
+  if (event.cancelable) event.preventDefault();
   const rect = wrapper.getBoundingClientRect();
   const point = fingerPair(event.touches, rect);
-  const scale = Math.min(4, Math.max(1, base.scale * point.distance / start.distance));
-  const ratio = scale / base.scale;
+  const scale = Math.min(4, Math.max(1, point.distance / start.distance));
   const xLimit = rect.width * (scale - 1) / 2, yLimit = rect.height * (scale - 1) / 2;
-  const x = Math.min(xLimit, Math.max(-xLimit, point.x + (base.x - start.x) * ratio));
-  const y = Math.min(yLimit, Math.max(-yLimit, point.y + (base.y - start.y) * ratio));
-  photoScales.set(image, { source, scale, x, y });
+  const x = Math.min(xLimit, Math.max(-xLimit, point.x - start.x * scale));
+  const y = Math.min(yLimit, Math.max(-yLimit, point.y - start.y * scale));
   image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
 }, { passive: false });
 $app.addEventListener("touchend", finishItemPinch);
 $app.addEventListener("touchcancel", finishItemPinch);
+
 function finishItemPinch() {
   if (!itemPinch) return;
+  const { image } = itemPinch;
   itemPinch = null;
-  pinchEndedAt = performance.now();
+  image.style.removeProperty("transition");
+  image.style.removeProperty("transform");
 }
 
 window.addEventListener("popstate", event => {
   const id = event.state?.dadItem;
-  if (!event.state?.dadPhoto) activePhotoViewer?.dismiss();
   if (id && S.item?.id !== id) openItemDetail(id, null, false);
   else if (!id && S.item) dismissItemDetail();
-  if (event.state?.dadPhoto) {
-    const trigger = document.getElementById("item-photo");
-    if (trigger) openPhotoViewer(trigger, false);
-  }
 });
 
 function syncPromoPhoto(image) {
@@ -1371,8 +1288,8 @@ function onNewsPhoto(event) {
       const placeholder = document.createElement("div");
       placeholder.className = image.className;
       placeholder.textContent = "DAD";
-      if (image.classList.contains("hero")) image.closest(".hero-button")?.replaceWith(placeholder);
-      else image.replaceWith(placeholder);
+      if (image.closest("#item-photo")) placeholder.classList.add("photo-placeholder");
+      image.replaceWith(placeholder);
     }
   }
 }
@@ -1641,10 +1558,9 @@ function renderItem() {
   const fp = st.flavor && item.id + ":" + st.flavor, photo = photoUrl(fp && S.photos[fp] ? fp : item.id);
   const photoSources = [...new Set([photo, photoUrl(item.id), PHOTOS.has(item.id) ? `photos/${item.id}.jpg` : null].filter(Boolean))];
   return `<div class="sheet${inCart ? " has-cart-summary" : ""}" id="sheet"><button class="close" data-act="close" aria-label="${t("Назад", "Back")}">←</button>
-    ${photo ? `<button class="hero-button" id="item-photo" data-act="item-photo" data-photo-name="${esc(L(item.name))}"
-      aria-haspopup="dialog" aria-label="${t("Открыть фото", "Open photo", "打开照片")}">
-      <img class="hero" src="${esc(photo)}" data-menu-photo="${esc(JSON.stringify(photoSources))}" alt=""></button>`
-      : `<div class="hero" style="display:grid;place-items:center;font-size:32px">DAD</div>`}
+    <div class="item-photo" id="item-photo">${photo
+      ? `<img class="hero" src="${esc(photo)}" data-menu-photo="${esc(JSON.stringify(photoSources))}" alt="${esc(L(item.name))}">`
+      : '<div class="hero photo-placeholder">DAD</div>'}</div>
     <div class="body stack">
       <div><h3 class="item-copy item-title">${productText(L(item.name).replace(/(^|\s)([авиксоу]) +(?=[\p{L}\p{N}])/giu, "$1$2\u00A0"))}</h3>${S.lang === "ru" ? `<div class="muted item-copy item-subtitle">${productText(item.name.en)}</div>` : ""}
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
@@ -2328,7 +2244,6 @@ document.addEventListener("mousedown", (e) => {
   if (e.target.closest("[data-delivery-street]")) e.preventDefault();
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && activePhotoViewer) return;
   if (e.target.id === "c-street" && !e.isComposing) {
     const picker = S.streetPicker;
     const options = matchingDeliveryStreets();
@@ -2362,7 +2277,7 @@ document.addEventListener("click", async (e) => {
   if (d.tab) {
     closeStreetPicker();
     if (S.item && window.history.state?.dadItem) {
-      window.history.replaceState({ ...window.history.state, dadItem: null, dadPhoto: false }, "");
+      window.history.replaceState({ ...window.history.state, dadItem: null }, "");
     }
     if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
     if (d.tab === "order") { S.viewing = false; S.pay = null; }
@@ -2444,7 +2359,6 @@ document.addEventListener("click", async (e) => {
     case "clear": S.query = ""; render(); break;
     case "hint": store.set("hintClosed", true); render(); break;
     case "close": closeItemDetail(); break;
-    case "item-photo": if (S.item && performance.now() - pinchEndedAt > 350) openPhotoViewer(b); break;
     case "syrup-open":
       if (!S.item || !BUMBLE_SYRUPS.has(S.item.id)) break;
       S.extras = { step: "syrup", q: "" }; render();
