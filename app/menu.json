@@ -5266,6 +5266,127 @@
           ]
         },
         {
+          "id": "lemonades",
+          "title": {
+            "ru": "Лимонады",
+            "en": "Lemonades",
+            "zh": "柠檬饮"
+          },
+          "icon": "🍋",
+          "items": [
+            {
+              "id": "lemonade-melon-lime",
+              "name": {
+                "ru": "Дыня — лайм",
+                "en": "Melon & Lime",
+                "zh": "甜瓜青柠柠檬饮"
+              },
+              "price": null,
+              "variants": [
+                {
+                  "amount": 350,
+                  "unit": "g",
+                  "allergens": [],
+                  "mayContain": []
+                }
+              ],
+              "description": {
+                "ru": "Сладкая дыня, аромат лаймовых листьев и кислинка лимона. Подаём со льдом.",
+                "en": "Sweet melon, fragrant lime leaves and tart lemon over ice.",
+                "zh": "甜瓜配青柠叶和柠檬汁，冰爽清新。"
+              },
+              "ingredients": {
+                "ru": "Сиропы дыни и лаймовых листьев, лимонный сок, газированная вода, лёд.",
+                "en": "Melon syrup, lime leaf syrup, lemon juice, sparkling water, ice.",
+                "zh": "甜瓜糖浆、青柠叶糖浆、柠檬汁、气泡水、冰。"
+              }
+            },
+            {
+              "id": "lemonade-aloe-lemongrass",
+              "name": {
+                "ru": "Алоэ — лемонграсс",
+                "en": "Aloe & Lemongrass",
+                "zh": "芦荟香茅柠檬饮"
+              },
+              "price": null,
+              "variants": [
+                {
+                  "amount": 350,
+                  "unit": "g",
+                  "allergens": [
+                    "milk"
+                  ],
+                  "mayContain": []
+                }
+              ],
+              "description": {
+                "ru": "Алоэ вера и лемонграсс с молочной газировкой Milkis. Подаём со льдом.",
+                "en": "Aloe vera and lemongrass with creamy Milkis soda over ice.",
+                "zh": "芦荟与香茅搭配 Milkis 乳味汽水，加冰。"
+              },
+              "ingredients": {
+                "ru": "Алоэ вера, газированная вода, Milkis, лемонграсс, лёд.",
+                "en": "Aloe vera, sparkling water, Milkis soda, lemongrass, ice.",
+                "zh": "芦荟、气泡水、Milkis 乳味汽水、香茅、冰。"
+              }
+            },
+            {
+              "id": "lemonade-lavender",
+              "name": {
+                "ru": "Лавандовый лимонад",
+                "en": "Lavender Lemonade",
+                "zh": "薰衣草柠檬饮"
+              },
+              "price": null,
+              "variants": [
+                {
+                  "amount": 350,
+                  "unit": "g",
+                  "allergens": [],
+                  "mayContain": []
+                }
+              ],
+              "description": {
+                "ru": "Цветочный лимонад с лавандовым кордиалом и сиропом на газированной воде.",
+                "en": "A floral sparkling lemonade with lavender cordial and syrup.",
+                "zh": "薰衣草浓缩汁与糖浆调制的花香气泡饮。"
+              },
+              "ingredients": {
+                "ru": "Лавандовый сироп, лавандовый кордиал, газированная вода, лёд.",
+                "en": "Lavender syrup, lavender cordial, sparkling water, ice.",
+                "zh": "薰衣草糖浆、薰衣草浓缩汁、气泡水、冰。"
+              }
+            },
+            {
+              "id": "lemonade-passion-cilantro",
+              "name": {
+                "ru": "Маракуйя — кинза",
+                "en": "Passion Fruit & Cilantro",
+                "zh": "百香果香菜柠檬饮"
+              },
+              "price": null,
+              "variants": [
+                {
+                  "amount": 350,
+                  "unit": "g",
+                  "allergens": [],
+                  "mayContain": []
+                }
+              ],
+              "description": {
+                "ru": "Пюре маракуйи с лимонным соком и свежей кинзой. Подаём со льдом.",
+                "en": "Passion fruit purée, lemon juice and fresh cilantro over ice.",
+                "zh": "百香果泥搭配柠檬汁和新鲜香菜，加冰。"
+              },
+              "ingredients": {
+                "ru": "Пюре маракуйи, лимонный сок, сахарный сироп, кинза, газированная вода, лёд.",
+                "en": "Passion fruit purée, lemon juice, sugar syrup, cilantro, sparkling water, ice.",
+                "zh": "百香果泥、柠檬汁、糖浆、香菜、气泡水、冰。"
+              }
+            }
+          ]
+        },
+        {
           "id": "tea-lemonades",
           "title": {
             "ru": "Чайные лимонады",
@@ -5797,6 +5918,139 @@
                 "ru": "Сливочное мороженое, нектар манго и молоко с апельсиновым джемом и капелькой имбиря. Украшаем семечками в глазури и палочками Pocky.",
                 "en": "Vanilla ice cream, mango nectar and milk with orange jam and a touch of ginger. Garnished with glazed seeds and Pocky sticks.",
                 "zh": "奶油冰淇淋、芒果果汁和牛奶，加橙子果酱和少许姜。以糖衣瓜子和百奇饼干棒点缀。"
+              }
+            }
+          ]
+        },
+        {
+          "id": "assorted-drinks",
+          "title": {
+            "ru": "Напитки в ассортименте",
+            "en": "Assorted Drinks",
+            "zh": "其他饮品"
+          },
+          "icon": "🧃",
+          "items": [
+            {
+              "id": "rich-juice",
+              "name": {
+                "ru": "Сок Rich",
+                "en": "Rich Juice",
+                "zh": "Rich 果汁"
+              },
+              "price": null,
+              "variants": [
+                {
+                  "amount": 1,
+                  "unit": "pc",
+                  "allergens": [],
+                  "mayContain": []
+                }
+              ],
+              "description": {
+                "ru": "Выберите вкус сока в карточке.",
+                "en": "Choose your juice flavor.",
+                "zh": "请选择果汁口味。"
+              },
+              "flavors": [
+                {
+                  "id": "orange",
+                  "name": {
+                    "ru": "Апельсин",
+                    "en": "Orange",
+                    "zh": "橙子"
+                  }
+                },
+                {
+                  "id": "peach",
+                  "name": {
+                    "ru": "Персик",
+                    "en": "Peach",
+                    "zh": "桃子"
+                  }
+                },
+                {
+                  "id": "cherry",
+                  "name": {
+                    "ru": "Вишня",
+                    "en": "Cherry",
+                    "zh": "樱桃"
+                  }
+                },
+                {
+                  "id": "apple",
+                  "name": {
+                    "ru": "Яблоко",
+                    "en": "Apple",
+                    "zh": "苹果"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "water-sparkling",
+              "name": {
+                "ru": "Вода с газом",
+                "en": "Sparkling Water",
+                "zh": "气泡水"
+              },
+              "price": null,
+              "variants": [
+                {
+                  "amount": 1,
+                  "unit": "pc",
+                  "allergens": [],
+                  "mayContain": []
+                }
+              ],
+              "description": {
+                "ru": "Газированная вода в бутылке.",
+                "en": "Bottled sparkling water.",
+                "zh": "瓶装气泡水。"
+              }
+            },
+            {
+              "id": "water-still",
+              "name": {
+                "ru": "Вода без газа",
+                "en": "Still Water",
+                "zh": "无气水"
+              },
+              "price": null,
+              "variants": [
+                {
+                  "amount": 1,
+                  "unit": "pc",
+                  "allergens": [],
+                  "mayContain": []
+                }
+              ],
+              "description": {
+                "ru": "Негазированная вода в бутылке.",
+                "en": "Bottled still water.",
+                "zh": "瓶装无气水。"
+              }
+            },
+            {
+              "id": "rich-soda",
+              "name": {
+                "ru": "Газировка Rich",
+                "en": "Rich Soda",
+                "zh": "Rich 汽水"
+              },
+              "price": null,
+              "variants": [
+                {
+                  "amount": 1,
+                  "unit": "pc",
+                  "allergens": [],
+                  "mayContain": []
+                }
+              ],
+              "description": {
+                "ru": "Газированный напиток Rich.",
+                "en": "A sparkling drink from Rich.",
+                "zh": "Rich 碳酸饮料。"
               }
             }
           ]

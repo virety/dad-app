@@ -46,9 +46,9 @@
     return text ? JSON.parse(text) : null;
   }
 
-  async function boundedRequest(send) {
+  async function boundedRequest(send, timeout = REQUEST_TIMEOUT) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+    const timer = setTimeout(() => controller.abort(), timeout);
     try {
       return await send(controller.signal);
     } finally {
@@ -145,7 +145,136 @@
     return path ? `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/${thumbnail ? "t/" : ""}${path}` : null;
   }
 
+  function createPhotoIndex(onChange) {
+    let pending, retry, failures = 0, revision = 0;
+    function refresh() {
+      if (pending) return pending;
+      clearTimeout(retry);
+      const start = revision;
+      pending = boundedRequest(signal => request("/rest/v1/photos?select=item_id,path", { signal }),
+        failures ? 18000 : REQUEST_TIMEOUT)
+        .then(rows => {
+          if (!Array.isArray(rows)) throw new Error("Invalid photo list");
+          failures = 0;
+          if (start !== revision) return;
+          const paths = Object.fromEntries(rows.map(row => [row.item_id, row.path]));
+          store.set("photos", paths);
+          onChange(paths);
+        }).catch(() => {
+          const delay = [1200, 4000, 15000, 60000][Math.min(failures++, 3)];
+          retry = setTimeout(() => { if (!document.hidden && navigator.onLine) refresh(); }, delay);
+        }).finally(() => { pending = null; });
+      return pending;
+    }
+    return { refresh, edited() { revision++; } };
+  }
+
+  // Only an exact upload filename can use a local copy. The server owns all item-to-photo mappings.
+  const previewNames = new Set();
+  const previewIndex = fetch("./previews/index.json").then(r => r.ok ? r.json() : [])
+    .then(names => {
+      for (const name of names) if (/^[a-z0-9_-]+\.jpg$/i.test(name)) previewNames.add(name);
+    }).catch(() => {});
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  function photoImage(paths, size = "small", alt = "", cls = "") {
+    const files = [...new Set(paths.filter(path => typeof path === "string" && path))];
+    if (!files.length) return "";
+    return `<img data-dish-photo="${esc(JSON.stringify([size, ...files]))}" class="${cls}" alt="${esc(alt)}" decoding="async">`;
+  }
+
+  function readImage(url, timeout) {
+    return new Promise(resolve => {
+      const img = new Image();
+      const timer = setTimeout(() => { finish(null); img.removeAttribute("src"); }, timeout);
+      function finish(result) {
+        clearTimeout(timer);
+        img.onload = img.onerror = null;
+        resolve(result);
+      }
+      img.onload = () => finish(img.naturalWidth ? img : null);
+      img.onerror = () => finish(null);
+      img.src = url;
+    });
+  }
+
+  const jobs = new WeakMap();
+  async function loadImage(element) {
+    const key = element.dataset.dishPhoto;
+    if (jobs.get(element)?.key === key) return;
+    const job = { key };
+    jobs.set(element, job);
+    const [size, ...paths] = JSON.parse(key);
+    const promo = size === "promo";
+    const full = size === "full" || (size === "card" && matchMedia("(min-width: 700px)").matches && devicePixelRatio > 1);
+    const current = () => element.isConnected && element.dataset.dishPhoto === key && jobs.get(element) === job;
+    function show(image) {
+      if (!current()) return;
+      // Move the decoded image into the page without a second request for no-cache originals.
+      for (const attr of element.attributes) if (attr.name !== "src") image.setAttribute(attr.name, attr.value);
+      image.setAttribute("data-loaded", "");
+      element.replaceWith(image);
+      element = image;
+      jobs.set(element, job);
+      if (promo) image.closest(".news-card, .promo-sheet")?.classList.remove("without-promo-photo");
+    }
+
+    if (!promo) await Promise.race([previewIndex, pause(700)]);
+    for (const delay of [0, 1500, 6000]) {
+      if (delay) await pause(delay);
+      if (!current()) return;
+      if (document.hidden || (delay && !navigator.onLine)) break;
+      for (const path of paths) {
+        const original = ownerPhotoUrl(path);
+        let image;
+        if (!promo && previewNames.has(path)) image = await readImage("./previews/" + path, 3500);
+        if (!current()) return;
+        if (!image && !promo) image = await readImage(ownerPhotoUrl(path, true), 5000);
+        if (!current()) return;
+        if (image) {
+          show(image);
+          if (full && navigator.onLine) {
+            let detail = await readImage(original, 12000);
+            if (!detail && current() && size === "full") {
+              await pause(2000);
+              if (current() && !document.hidden) detail = await readImage(original, 18000);
+            }
+            if (detail && !element.style.transform) show(detail);
+          }
+          return;
+        }
+        image = await readImage(original, 12000);
+        if (image) { show(image); return; }
+        if (!current()) return;
+      }
+    }
+    if (current()) jobs.delete(element);
+  }
+
+  const nearby = typeof IntersectionObserver === "function" && new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting || !entry.target.isConnected || !entry.target.dataset.dishPhoto) continue;
+      nearby.unobserve(entry.target);
+      void loadImage(entry.target);
+    }
+  }, { rootMargin: "420px" });
+
+  function syncPhotos(root = document) {
+    if (nearby) nearby.disconnect();
+    for (const img of root.querySelectorAll("img[data-dish-photo]")) {
+      const promo = img.closest("[data-promo-post], .promo-sheet");
+      if (promo) promo.classList.toggle("without-promo-photo", !img.hasAttribute("data-loaded"));
+      if (img.hasAttribute("data-loaded")) continue;
+      if (!nearby || promo || img.closest(".sheet, .panel")) void loadImage(img);
+      else nearby.observe(img);
+    }
+  }
+
+  window.addEventListener("online", () => syncPhotos());
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) syncPhotos(); });
+
   window.DADWeb = Object.freeze({
+    createPhotoIndex, photoImage, syncPhotos,
     GUEST_DOMAIN, PHOTO_BUCKET, store, esc, productText, request, boundedRequest, parseSession, authUnavailable,
     createSessionManager, ownerPhotoUrl, isStaffRole: (role) => STAFF_ROLES.has(role),
   });

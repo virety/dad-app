@@ -3,7 +3,7 @@ if (!window.DADWeb) {
   throw new Error("DAD common.js did not load");
 }
 const { GUEST_DOMAIN, store, esc, productText, request, boundedRequest, parseSession, authUnavailable,
-  createSessionManager, ownerPhotoUrl, isStaffRole } = window.DADWeb;
+  createSessionManager, createPhotoIndex, photoImage, syncPhotos, isStaffRole } = window.DADWeb;
 const PAYMENT_LINK = "https://qr.nspk.ru/AS1A004NVTEA9DA38MN8FKC20JTOR7HR?type=01&bank=100000000008&crc=3012";
 // Opening hours from Monday, null for a day off; the owner changes them in the app (settings 'hours').
 const DEFAULT_HOURS = [0, 1, 2, 3, 4, 5, 6].map(d => ({ open: "09:00", close: d === 4 || d === 5 ? "22:00" : "21:00" }));
@@ -274,6 +274,8 @@ async function checkStaffRole(redirect = false) {
 // ── Menu ────────────────────────────────────────────────────────────────────
 const allItems = (m) => m.sections.flatMap(s => s.categories.flatMap(c => c.items));
 const isNewRow = (c) => c.created_at && (Date.now() - Date.parse(c.created_at)) < NEW_ITEM_DAYS * 864e5;
+const RICH_JUICE = "rich-juice";
+const validJuiceFlavor = (item, id) => !!item?.flavors?.some(f => f.id === id);
 /** Same merge as CafeMenu.merged in the apps: admin edits replace bundled items, new ones go to «Новинки». */
 function merge() {
   const m = structuredClone(S.bundled);
@@ -352,27 +354,16 @@ function available(id, flavor, variant) {
   if (isCakePreorder(variant)) return cakePreorderPrice(id, variant, flavor) != null && !S.stop.has(diameterStopKey(id, variant.amount));
   return S.stock[id]?.left_units !== 0 && (!flavorKey || S.stock[flavorKey]?.left_units !== 0);
 }
-const itemAvailable = (item) => offeredVariants(item).some(v => item.flavors?.length
-  ? item.flavors.some(f => available(item.id, f.id, v)) : available(item.id, null, v));
-const photoUrl = (id) => ownerPhotoUrl(S.photos[id]);
-// The small copy for lists (about 20 KB instead of 200): "t/<path>" next to the photo; older uploads fall back to the big one.
-const thumbUrl = (id) => ownerPhotoUrl(S.photos[id], true);
-const promoPhotoUrl = (path) => /^promo-posts\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(path)
-  ? ownerPhotoUrl(path) : null;
+const itemAvailable = (item) => offeredVariants(item).some(v => (item.flavors?.length || item.id === RICH_JUICE)
+  ? item.flavors?.some(f => available(item.id, f.id, v)) : available(item.id, null, v));
+const photoIndex = createPhotoIndex(photos => {
+  if (JSON.stringify(S.photos) === JSON.stringify(photos)) return;
+  S.photos = photos;
+  if (S.bundled) render();
+});
 
-let photoRequest;
-function loadPhotos() {
-  if (photoRequest) return photoRequest;
-  photoRequest = boundedRequest(signal => api("/rest/v1/photos?select=item_id,path", { signal })).then(rows => {
-    if (!Array.isArray(rows)) return;
-    const photos = Object.fromEntries(rows.map(row => [row.item_id, row.path]));
-    const changed = JSON.stringify(photos) !== JSON.stringify(S.photos);
-    S.photos = photos;
-    store.set("photos", photos);
-    if (changed && S.bundled) render();
-  }).catch(() => {}).finally(() => { photoRequest = null; });
-  return photoRequest;
-}
+const promoPhoto = (path, cls) => /^promo-posts\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(path)
+  ? photoImage([path], "promo", "", cls) : "";
 
 let promoRequest;
 function loadPromoPosts() {
@@ -389,9 +380,7 @@ function loadPromoPosts() {
     store.set("promoPosts", { posts: fresh, receivedAt: Date.now() });
     if (!fresh.some(post => post.id === S.promoPostId)) S.promoPostId = null;
     if (changed && S.bundled) render();
-    for (const image of $app.querySelectorAll("img[data-promo-photo]")) {
-      if (image.complete && !image.naturalWidth) image.src = image.src;
-    }
+    if (!changed) syncPhotos($app);
     return true;
   }).catch(() => false).finally(() => { clearTimeout(timer); promoRequest = null; });
   return promoRequest;
@@ -547,13 +536,23 @@ function findAddons(list, q, norm, words) {
 }
 function resolve(l) {
   const item = findItem(l.id); if (!item) return null;
+  if (l.id === RICH_JUICE && !validJuiceFlavor(item, l.flavor)) return null;
   const v = item.variants.find(v => v.amount === l.amount && (v.milk || null) === (l.milk || null) && (!l.unit || v.unit === l.unit));
   if (v) return { item, v };
   return l.unit === "diameter" ? { item, v: { amount: l.amount, unit: l.unit } } : null;
 }
 function cartLineAvailable(line) {
   const variant = resolve(line)?.v;
+  if (line.id === RICH_JUICE && !variant) return false;
   return (line.unit !== "diameter" || !!variant) && !cartPreparationChanged(line, variant) && available(line.id, line.flavor, variant);
+}
+async function refreshJuiceForOrder() {
+  const cart = JSON.stringify(S.cart);
+  const rows = await boundedRequest(signal => api("/rest/v1/menu_items?id=eq.rich-juice&select=*", { signal }));
+  S.custom = S.custom.filter(row => row.id !== RICH_JUICE).concat(rows);
+  merge();
+  if (cart !== JSON.stringify(S.cart)) throw { code: "order_changed" };
+  if (S.cart.some(l => l.id === RICH_JUICE && !cartLineAvailable(l))) throw { code: "flavor_removed" };
 }
 function cartPreparationChanged(line, variant) {
   const ids = omissionIds(line);
@@ -563,6 +562,7 @@ function draftVariant(item, draft) {
   return offeredVariants(item).find(v => v.amount === draft.size && (v.milk || null) === draft.milk) || defVariant(item);
 }
 function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
+  if (item.id === RICH_JUICE && !validJuiceFlavor(item, flavor)) return;
   const temperature = drinkTemperature(item.id, selection);
   const askIce = needsIceAnswer(item.id, temperature);
   if (askIce && typeof selection.diluteIce !== "boolean") return;
@@ -686,7 +686,7 @@ function milkDiff(item, amount, milk) {
   return a != null && b != null ? a - b : 0;
 }
 function unitPrice(l, r = resolve(l)) { const p = r && sortPrice(r.item, r.v, l.flavor); return p == null ? null : p + addonsOf(l).reduce((s, a) => s + a.price, 0); }
-const cartTotal = () => { const ls = orderLines(); return ls.length && ls.every(l => l.price != null) ? ls.reduce((a, l) => a + l.price * l.quantity, 0) : null; };
+const cartTotal = () => { const ls = orderLines(); return ls.length && !S.cart.some(l => l.id === RICH_JUICE && !resolve(l)) && ls.every(l => l.price != null) ? ls.reduce((a, l) => a + l.price * l.quantity, 0) : null; };
 /** The cart before promotions, when there is a discount in it. */
 function cartFullTotal() {
   let sum = 0;
@@ -882,35 +882,6 @@ window.addEventListener("popstate", event => {
   else if (!id && S.item) dismissItemDetail();
 });
 
-function syncPromoPhoto(image) {
-  const hasPhoto = image.complete && image.naturalWidth > 0;
-  image.closest(".news-card, .promo-sheet")?.classList.toggle("without-promo-photo", !hasPhoto);
-}
-function syncDishPhoto(image) {
-  image.toggleAttribute("data-loaded", image.complete && image.naturalWidth > 0);
-}
-
-const failedDishPhotos = new WeakMap();
-function onPhotoEvent(event) {
-  const image = event.target;
-  if (!(image instanceof HTMLImageElement)) return;
-  if (image.hasAttribute("data-promo-photo")) syncPromoPhoto(image);
-  else if (image.dataset.dishPhoto) {
-    syncDishPhoto(image);
-    if (event.type !== "error") return;
-    const sources = JSON.parse(image.dataset.dishPhoto);
-    const failed = failedDishPhotos.get(image) || new Set();
-    failed.add(image.currentSrc || image.src);
-    failedDishPhotos.set(image, failed);
-    const next = sources.find(source => !failed.has(new URL(source, document.baseURI).href));
-    if (next) {
-      image.removeAttribute("srcset");
-      image.src = next;
-    } else image.remove();
-  }
-}
-$app.addEventListener("load", onPhotoEvent, true);
-$app.addEventListener("error", onPhotoEvent, true);
 const ICONS = {
   menu: '<path d="M8.1 13.34l2.83-2.83L3.91 3.5a4 4 0 000 5.66l4.19 4.18zm6.78-1.81c1.53.71 3.68.21 5.27-1.38 1.91-1.91 2.28-4.65.81-6.12-1.46-1.46-4.2-1.1-6.12.81-1.59 1.59-2.09 3.74-1.38 5.27L3.7 19.87l1.41 1.41L12 14.41l6.88 6.88 1.41-1.41L13.41 13l1.47-1.47z"/>',
   order: '<path d="M18 6h-2c0-2.21-1.79-4-4-4S8 3.79 8 6H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6-2c1.1 0 2 .9 2 2h-4c0-1.1.9-2 2-2zm6 16H6V8h2v2c0 .55.45 1 1 1s1-.45 1-1V8h4v2c0 .55.45 1 1 1s1-.45 1-1V8h2v12z"/>',
@@ -925,23 +896,14 @@ function tabs() {
   };
   return `<nav class="tabs">${b("menu", t("Меню", "Menu"))}${b("order", t("Заказ", "Order"))}${b("account", t("Аккаунт", "Account"))}</nav>`;
 }
-function dishPhoto(cls, candidates, { alt = "", lazy = true, srcset = "", id = "" } = {}) {
-  const sources = [...new Set(candidates.filter(Boolean))];
-  const image = sources.length ? `<img src="${esc(sources[0])}" data-dish-photo="${esc(JSON.stringify(sources))}"
-    alt="${esc(alt)}" ${lazy ? 'loading="lazy"' : ""} decoding="async"${srcset}>` : "";
-  return `<div class="${cls} photo-frame"${id ? ` id="${id}"` : ""}>${image}<span aria-hidden="true">DAD</span></div>`;
+function dishPhoto(cls, paths, size, alt = "", id = "") {
+  return `<div class="${cls} photo-frame"${id ? ` id="${id}"` : ""}>${photoImage(paths, size, alt)}<span aria-hidden="true">DAD</span></div>`;
 }
-
 function thumb(id, card = false) {
-  const small = thumbUrl(id);
-  const full = photoUrl(id);
-  // Menu cards on a big screen take the full photo; the small copy is for the phone list.
-  const srcset = card && full ? ` srcset="${esc(small)} 320w, ${esc(full)} 1200w" sizes="(min-width: 700px) 300px, 106px"` : "";
-  return dishPhoto("thumb", [small, full], { srcset });
+  return dishPhoto("thumb", [S.photos[id]], card ? "card" : "small");
 }
 function newsThumb(id) {
-  const override = id + ":news";
-  return dishPhoto("news-photo", [photoUrl(override), thumbUrl(override), photoUrl(id), thumbUrl(id)]);
+  return dishPhoto("news-photo", [S.photos[id + ":news"], S.photos[id]], "full");
 }
 function menuPrice(item, v, ok) {
   // Sorts with their own price: always «от» the cheapest, «от 450 ₽».
@@ -985,9 +947,8 @@ function newsCard({ target, image, title, summary, cost, offer = false }) {
 function renderNewsRail() {
   if (!S.freshItems.length && !S.promoPosts.length) return "";
   const deals = S.promoPosts.map(post => {
-    const image = promoPhotoUrl(post.image_path);
     return newsCard({ target: `data-promo-post="${esc(post.id)}"`,
-      image: image ? `<img class="news-photo" src="${esc(image)}" data-promo-photo alt="" decoding="async">` : "",
+      image: promoPhoto(post.image_path, "news-photo"),
       offer: true, title: promoCopy(post, "title"), summary: promoCopy(post, "summary") });
   });
   const arrivals = S.freshItems.map(item => {
@@ -1002,10 +963,9 @@ function renderNewsRail() {
 function renderPromoPost(id) {
   const post = S.promoPosts.find(value => value.id === id);
   if (!post) return "";
-  const image = promoPhotoUrl(post.image_path);
   return `<section class="sheet promo-sheet without-promo-photo" id="promo-sheet" role="dialog" aria-modal="true" aria-labelledby="promo-post-title">
     <button class="close" data-act="close-promo-post" aria-label="${t("Назад", "Back")}">←</button>
-    ${image ? `<img class="hero" src="${esc(image)}" data-promo-photo alt="" decoding="async">` : ""}
+    ${promoPhoto(post.image_path, "hero")}
     <article class="body stack">
       <div><div class="news-kind">${dealTag}${dealLabel()}</div><h3 id="promo-post-title" class="item-copy item-title" tabindex="-1">${productText(promoCopy(post, "title"))}</h3></div>
       <p class="item-copy promo-description">${productText(promoCopy(post, "description"))}</p>
@@ -1148,13 +1108,14 @@ function renderItem() {
   if (!sizes.includes(st.size)) st.size = defVariant(item).amount;
   // No flavor at first: the photo of all of them shows until the guest picks one.
   st.flavor ??= null;
+  if (item.id === RICH_JUICE && !validJuiceFlavor(item, st.flavor)) st.flavor = null;
   const v = draftVariant(item, st);
   const inCart = variantCartCount(item, v, st.flavor);
   const excluded = excludedComponents(v, st);
   const nutrition = portionNutrition(v, excluded);
   const chosenExtra = addonsFor(item).filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
   const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null;
-  const isAvailable = available(item.id, st.flavor, v);
+  const isAvailable = available(item.id, st.flavor, v) && (item.id !== RICH_JUICE || itemAvailable(item));
   const p = sortPrice(item, v, st.flavor) == null ? null : sortPrice(item, v, st.flavor) + chosenExtra;
   const temperature = drinkTemperature(item.id, st);
   const askIce = needsIceAnswer(item.id, temperature);
@@ -1165,9 +1126,9 @@ function renderItem() {
   const al = (list) => list.map(a => ALLERGENS[a][S.lang === "ru" ? 0 : 1].toLowerCase()).join(", ");
   // Each flavor can have its own photo (photo id "<item>:<flavor>"); the item's photo until it is uploaded.
   const flavorPhoto = st.flavor && item.id + ":" + st.flavor;
-  const photoSources = [photoUrl(flavorPhoto), thumbUrl(flavorPhoto), photoUrl(item.id), thumbUrl(item.id)];
+  const photoSources = [flavorPhoto && S.photos[flavorPhoto], S.photos[item.id]];
   return `<div class="sheet${inCart ? " has-cart-summary" : ""}" id="sheet"><button class="close" data-act="close" aria-label="${t("Назад", "Back")}">←</button>
-    ${dishPhoto("item-photo hero", photoSources, { id: "item-photo", alt: L(item.name), lazy: false })}
+    ${dishPhoto("item-photo hero", photoSources, "full", L(item.name), "item-photo")}
     <div class="body stack">
       <div><h3 class="item-copy item-title">${productText(L(item.name).replace(/(^|\s)([авиксоу]) +(?=[\p{L}\p{N}])/giu, "$1$2\u00A0"))}</h3>${S.lang === "ru" ? `<div class="muted item-copy item-subtitle">${productText(item.name.en)}</div>` : ""}
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
@@ -1203,7 +1164,7 @@ function renderItem() {
       ? `${t("В корзине", "In cart")} · ${cartUnits(inCart)}` : ""}</span>${inCart
       ? `<button data-tab="order">${t("К корзине", "Go to cart")}</button>` : ""}</div>
       <div class="in"><div class="qty"><button data-act="minus">−</button><span>${st.qty}</span><button data-act="plus">+</button></div>
-      <button class="btn" id="item-add" data-act="add" ${ok ? "" : "disabled"}>${item.flavors && !st.flavor ? (item.choice ? t("Выберите ", "Choose a ") + esc(L(item.choice).toLowerCase()) : groups.some(Boolean) ? t("Выберите сорт", "Choose a tea") : t("Выберите вкус", "Choose a flavor"))
+      <button class="btn" id="item-add" data-act="add" ${ok ? "" : "disabled"}>${item.id === RICH_JUICE && !isAvailable ? t("Нет в наличии", "Out of stock") : item.flavors && !st.flavor ? (item.choice ? t("Выберите ", "Choose a ") + esc(L(item.choice).toLowerCase()) : groups.some(Boolean) ? t("Выберите сорт", "Choose a tea") : t("Выберите вкус", "Choose a flavor"))
         : !isAvailable ? t("Нет в наличии", "Out of stock") : !enough ? t("Уменьшите количество", "Reduce quantity")
           : waitingOnIce ? t("Выберите, нужен ли лёд", "Choose whether to add ice", "请选择是否加冰")
           : (isCakePreorder(v) ? t("В предзаказ", "Add to pre-order") : inCart ? t("Добавить ещё", "Add more") : t("В заказ", "Add to order")) + (p != null ? " · " + price(p * st.qty) : "")}</button></div></div>
@@ -1405,6 +1366,9 @@ function renderCart() {
   const over = overStock();
   const lines = S.cart.map((l, i) => {
     const r = resolve(l);
+    if (!r && l.id === RICH_JUICE) return `<div class="row"><div class="info"><span class="name word-label">${productText(L(findItem(l.id)?.name) || t("Сок Rich","Rich Juice","Rich 果汁"))}</span>
+      <span class="out">${t("Вкус недоступен", "Flavor unavailable", "此口味已售罄")}</span></div>
+      <button class="link" data-act="remove-juice" data-index="${i}">${t("Убрать", "Remove")}</button></div>`;
     if (!r) return l.unit === "diameter" ? `<div class="row"><div class="info"><span class="name word-label">${productText(L(l.name) || t("Торт", "Cake"))}</span>
       <span class="out">${diameterText(l.amount)} · ${t("Размер недоступен", "Size unavailable")}</span></div>
       <button class="link" data-remove-diameter="${i}">${t("Убрать", "Remove")}</button></div>` : "";
@@ -1646,7 +1610,7 @@ function render() {
     morphdom($app, next, { onBeforeElUpdated: (from, to) =>
       !(from === document.activeElement && ["INPUT", "TEXTAREA"].includes(from.tagName)) &&
       !(from.dataset.dishPhoto && from.dataset.dishPhoto === to.dataset.dishPhoto
-        && from.alt === to.alt && from.complete && from.naturalWidth > 0) &&
+        && from.alt === to.alt && from.className === to.className) &&
       !(from.id === "qr" && from.dataset.link === to.dataset.link) && !from.isEqualNode(to) });
   } else {
     $app.innerHTML = html;
@@ -1660,8 +1624,7 @@ function render() {
     const categories = document.querySelector(".page > .chips");
     if (categories && categoryScroll != null) categories.scrollLeft = categoryScroll;
   }
-  for (const image of $app.querySelectorAll("img[data-promo-photo]")) syncPromoPhoto(image);
-  for (const image of $app.querySelectorAll("img[data-dish-photo]")) syncDishPhoto(image);
+  syncPhotos($app);
   document.documentElement.lang = S.lang;
   const promoSheet = document.getElementById("promo-sheet");
   const itemSheet = document.getElementById("sheet");
@@ -1703,6 +1666,7 @@ const errorText = (e) => ({
   pilot_counter_only: t("Выберите оплату на кассе.", "Choose payment at the counter."),
   payment_expired: t("Время оплаты истекло. Если вы уже отправили деньги, обратитесь к бариста.", "The payment window expired. If you already paid, contact the barista."),
   order_changed: t("Заказ уже изменился. Проверьте его статус.", "The order has changed. Check its status."),
+  flavor_removed: t("Выбранный вкус сока закончился. Уберите его из корзины и выберите другой.", "This juice flavor is unavailable. Remove it and pick another.", "此果汁口味已售罄，请从购物车中移除并选择其他口味。"),
   sbp_unavailable: t("Для этого заказа выберите оплату на кассе.", "Choose payment at the counter for this order."),
   sbp_cancel_contact: t("Для отмены после отметки об оплате обратитесь к бариста.", "Contact the barista to cancel after marking the order as paid."),
 }[e.code] || t("Не получилось, попробуйте ещё раз", "Something went wrong, please try again"));
@@ -1944,10 +1908,11 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.itemSauce != null || d.omit != null) { updateIngredientSelection(d); return; }
-  if (d.removeDiameter != null) {
-    const i = +d.removeDiameter;
-    if (!c.busy && S.cart[i]?.unit === "diameter") {
+  if (d.removeDiameter != null || d.act === "remove-juice") {
+    const i = +(d.removeDiameter ?? d.index);
+    if (!c.busy && (S.cart[i]?.unit === "diameter" || S.cart[i]?.id === RICH_JUICE)) {
       S.cart.splice(i, 1);
+      c.error = null;
       if (!S.cart.length) c.sbpEarlyAccess = false;
       store.set("cart", S.cart); render();
     }
@@ -2116,6 +2081,8 @@ document.addEventListener("click", async (e) => {
       const payment = delivery || c.sbpEarlyAccess ? "sbp_early" : c.payment;
       const generation = sessionManager.generation;
       try {
+        if (S.cart.some(l => l.id === RICH_JUICE)) await refreshJuiceForOrder();
+        if (generation !== sessionManager.generation) break;
         const tk = await token();
         if (!tk) throw Object.assign(new Error(), { code: S.session ? "auth_unavailable" : "login_required" });
         if (generation !== sessionManager.generation) break;
@@ -2214,10 +2181,10 @@ document.addEventListener("click", async (e) => {
     if (S.streetPicker.open) render();
   }).catch(() => {});
   // Neither the public catalog nor the personal order history holds up photos or the sign-in screen.
+  void photoIndex.refresh();
   const server = loadServer();
   if (S.session && !guestPhone()) void checkStaffRole();
   void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
-  void loadPhotos();
   void loadPromoPosts().then(ok => { if (!ok) setTimeout(loadPromoPosts, 3000); });
   let linkedOpened = false;
   const openInitialItem = () => {
@@ -2225,7 +2192,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.15").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();
@@ -2262,14 +2229,14 @@ document.addEventListener("click", async (e) => {
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden) return;
     void loadPromoPosts();
-    void loadPhotos();
+    void photoIndex.refresh();
     void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
     await loadServer();
     if (S.bundled) render();
   });
   window.addEventListener("online", () => {
     void loadPromoPosts();
-    void loadPhotos();
+    void photoIndex.refresh();
     void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
   });
 })();

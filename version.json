@@ -1,8 +1,8 @@
 {
- "versionCode": 76,
- "versionName": "2.0.14",
- "notes": "Подтверждение в Telegram привязано к регистрации. Уточнены серверные права персонала на заказы. Android очищает ссылку на активный заказ при отзыве сессии.",
- "apk": "https://github.com/virety/dad-app/releases/download/v2.0.14/DAD.apk",
- "size": 23014926,
- "date": "2026-12-12"
+ "versionCode": 77,
+ "versionName": "2.0.15",
+ "notes": "Фотографии меню открываются быстрее, при сбоях загрузка повторяется. В баре появились разделы «Лимонады» и «Напитки в ассортименте». Вкус сока Rich можно выбрать в карточке.",
+ "apk": "https://github.com/virety/dad-app/releases/download/v2.0.15/DAD.apk",
+ "size": 25110419,
+ "date": "2026-12-14"
 }

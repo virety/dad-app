@@ -3,7 +3,7 @@ if (!window.DADWeb) {
   throw new Error("DAD common.js did not load");
 }
 const { GUEST_DOMAIN, PHOTO_BUCKET, store, esc, productText, request: api, boundedRequest, parseSession, authUnavailable,
-  createSessionManager, ownerPhotoUrl, isStaffRole } = window.DADWeb;
+  createSessionManager, createPhotoIndex, photoImage, syncPhotos, isStaffRole, ownerPhotoUrl } = window.DADWeb;
 const CUTS = [8, 6, 4, 1];
 const ALLERGENS = {
   gluten: "Глютен", crustaceans: "Ракообразные", molluscs: "Моллюски", fish: "Рыба", eggs: "Яйца", milk: "Молоко/лактоза",
@@ -19,6 +19,7 @@ const cakeMultiplier = (amount) => amount === 18 ? 2 : 3;
 const CAKE_CATEGORIES = new Set(["custards", "cream-cheese"]);
 const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "raspberry-pistachio"]);
 const CASSEROLE = "c1794787945", MOCHI_CHEESE = "c1795649043";
+const RICH_JUICE = "rich-juice";
 const cakeSizesAllowed = (section, category, id) => section === "desserts" && CAKE_CATEGORIES.has(category) && !CAKE_EXCLUSIONS.has(id);
 const cakeSizeText = (amount) => `диаметр ${amount} см`;
 const emptyPastryHistory = () => ({ query: "", from: "", to: "", rows: [], more: false, loaded: false, loading: false, request: 0 });
@@ -117,8 +118,8 @@ function autoTranslate(ruId, targets) {
 async function loadAll() {
   const generation = sessionManager.generation;
   const read = (path) => boundedRequest(signal => api(path, { signal }));
-  void loadPhotos();
-  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json", { signal }).then(r => r.json())).then(menu => {
+  void photoIndex.refresh();
+  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.15", { signal }).then(r => r.json())).then(menu => {
     S.bundled = menu;
     renderCatalogWhenIdle();
   });
@@ -163,23 +164,14 @@ function renderCatalogWhenIdle() {
   }
 }
 
-let photoRequest, photoRevision = 0;
-function loadPhotos() {
-  if (photoRequest) return photoRequest;
-  const revision = photoRevision;
-  photoRequest = boundedRequest(signal => api("/rest/v1/photos?select=item_id,path", { signal })).then(rows => {
-    if (!Array.isArray(rows) || revision !== photoRevision) return;
-    const photos = Object.fromEntries(rows.map(row => [row.item_id, row.path]));
-    const changed = JSON.stringify(photos) !== JSON.stringify(S.photos);
-    S.photos = photos;
-    store.set("photos", photos);
-    if (changed) renderCatalogWhenIdle();
-  }).catch(() => {}).finally(() => { photoRequest = null; });
-  return photoRequest;
-}
+const photoIndex = createPhotoIndex(photos => {
+  if (JSON.stringify(S.photos) === JSON.stringify(photos)) return;
+  S.photos = photos;
+  renderCatalogWhenIdle();
+});
 
 function rememberPhoto(id, path) {
-  photoRevision++;
+  photoIndex.edited();
   if (path) S.photos[id] = path;
   else delete S.photos[id];
   store.set("photos", S.photos);
@@ -192,7 +184,7 @@ function catalog() {
   for (const s of S.bundled?.sections || []) for (const c of s.categories) for (const item of c.items) {
     bundledIds.add(item.id);
     const e = byId[item.id];
-    rows.push({ item: e ? e.item : item, base: item, section: e?.section_id || s.id, category: e?.category_id || c.id, bundled: true, edited: !!e });
+    rows.push({ item: e ? e.item : item, base: item, baseCategory: c.id, section: e?.section_id || s.id, category: e?.category_id || c.id, bundled: true, edited: !!e });
   }
   for (const c of S.custom) if (!bundledIds.has(c.id)) rows.push({ item: c.item, section: c.section_id, category: c.category_id, bundled: false, edited: false, created: c.created_at });
   return rows;
@@ -200,12 +192,8 @@ function catalog() {
 const isFresh = (row) => row.created && Date.now() - Date.parse(row.created) < 14 * 864e5;
 const sections = () => S.bundled.sections.map(s => ({ id: s.id, title: s.title.ru, categories: s.categories.map(c => ({ id: c.id, title: c.title.ru })) }));
 const categoryTitle = (sid, cid) => sections().find(s => s.id === sid)?.categories.find(c => c.id === cid)?.title || cid;
-const photoUrl = (id) => ownerPhotoUrl(S.photos[id]);
-const thumbUrl = (id) => ownerPhotoUrl(S.photos[id], true);
 function productPhoto(id, large = false) {
-  const full = photoUrl(id), small = thumbUrl(id);
-  const image = full ? `<img src="${esc(large ? full : small)}" data-photo-fallback="${esc(large ? small : full)}"
-    ${large ? "" : 'loading="lazy"'} decoding="async" alt="">` : "";
+  const image = photoImage([S.photos[id]], large ? "full" : "small");
   return `<div class="${large ? "photo-big" : "thumb"} product-photo">${image}<span aria-hidden="true">DAD</span></div>`;
 }
 const amounts = (item) => [...new Set(item.variants.map(v => v.amount))];
@@ -246,6 +234,7 @@ function render() {
       <button class="link" data-act="signout">Выйти</button> · <a href="./">меню гостя</a></div></nav><main>${body}</main></div>`;
   window.scrollTo(0, y);
   const p = document.querySelector(".panel"); if (p && panel) p.scrollTop = panel;
+  syncPhotos(root);
   afterRender();
 }
 function renderLogin() {
@@ -416,6 +405,8 @@ function renderEditor() {
   const secs = sections(), cats = secs.find(s => s.id === e.section)?.categories || [];
   const hasPreorders = cakeSizesAllowed(e.section, e.category, it?.id) && e.unit === "cut" && e.portions.includes(1);
   const flavors = it?.flavors || [];
+  const juice = it?.id === RICH_JUICE;
+  const flavorLimit = juice ? 40 : 60;
   const units = e.section === "desserts" ? [["pc", "штучно / целиком"], ["cut", "порциями"]] : [["g", "граммы"], ["ml", "мл"], ["pc", "штука"]];
   // One price per portion of a cake, per size of a drink, or one for a single serving ("one").
   const priceFields = e.simple && e.unit !== "cut" ? [["one", "Цена", it && !isCut(it) ? priceOf(it, it.variants[0].amount) : ""]]
@@ -459,9 +450,12 @@ function renderEditor() {
     ${flavors.length ? `<h2>${flavors.some(f => f.group) ? "Сорта" : "Вкусы"} с отдельной ценой и фото</h2><p class="note">Пустая цена для вкуса берётся из позиции.</p>
       <table>${flavors.map(f => `<tr><td>${productPhoto(it.id + ":" + f.id)}</td><td>${esc(f.name.ru)}${f.group ? `<div class="small muted">${esc(f.group.ru)}</div>` : ""}</td>
         ${amounts(it).map(a => `<td><input class="field" type="number" min="0" id="e-fp-${esc(f.id)}-${a}" placeholder="${amounts(it).length > 1 ? esc(amountText(it, a)) : ""}" value="${v(`e-fp-${f.id}-${a}`, S.prices[it.id + ":" + f.id]?.[a])}" style="width:96px"></td>`).join("")}
-        <td><label class="link small" style="cursor:pointer">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(it.id + ":" + f.id)}"></label></td></tr>`).join("")}</table>` : ""}
-    ${it?.id === MOCHI_CHEESE ? `<div class="grid2"><div><label class="f" for="e-flavor-ru">Новый вкус</label><input class="field" id="e-flavor-ru" maxlength="60" value="${v("e-flavor-ru")}"></div>
-      <div><label class="f" for="e-flavor-en">Название на английском</label><input class="field" id="e-flavor-en" maxlength="60" value="${v("e-flavor-en")}"></div></div>
+        <td><label class="link small" style="cursor:pointer">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(it.id + ":" + f.id)}"></label>
+          ${juice ? `<button class="link small warn" data-act="remove-flavor" data-id="${esc(f.id)}" ${e.busy ? "disabled" : ""}>Убрать вкус</button>` : ""}</td></tr>`).join("")}</table>` : ""}
+    ${juice && !flavors.length ? '<p class="note">Сок недоступен для заказа, пока нет вкусов.</p>' : ""}
+    ${it?.id === MOCHI_CHEESE || juice ? `<div class="grid2"><div><label class="f" for="e-flavor-ru">Новый вкус</label><input class="field" id="e-flavor-ru" maxlength="${flavorLimit}" value="${v("e-flavor-ru")}"></div>
+      <div><label class="f" for="e-flavor-en">Название на английском</label><input class="field" id="e-flavor-en" maxlength="${flavorLimit}" value="${v("e-flavor-en")}"></div></div>
+      ${juice ? `<label class="f" for="e-flavor-zh">Название на китайском</label><input class="field" id="e-flavor-zh" maxlength="40" value="${v("e-flavor-zh")}">` : ""}
       <button class="btn line sm" style="margin-top:8px" data-act="add-flavor" ${e.busy ? "disabled" : ""}>+ Добавить вкус</button>` : ""}
     ${e.isNew ? renderNewItemPhotos(e) : ""}
     ${e.error ? `<div class="error" role="alert">${esc(e.error)}</div>` : ""}
@@ -474,22 +468,52 @@ function renderEditor() {
     ${e.isNew ? `<p class="note">Сначала позиция будет в «Новинках» 14 дней, потом переедет в выбранную категорию.</p>` : ""}</div>`;
 }
 const loc = (ru, en, zh) => { ru = ru.trim(); return ru ? { ru, en: en.trim() || ru, ...(zh.trim() ? { zh: zh.trim() } : {}) } : null; };
-async function addMochiFlavor() {
+async function saveMenuEdit(row, changeFlavors) {
+  const editor = S.edit;
+  if (row.id === RICH_JUICE) {
+    const [latest] = await boundedRequest(signal => api("/rest/v1/menu_items?id=eq.rich-juice&select=*", { signal }));
+    if (S.edit !== editor) throw new Error("Редактирование завершено.");
+    const current = latest?.item || editor.row.base;
+    if (changeFlavors) {
+      row = latest || { ...row, item: current };
+      row.item = { ...current, flavors: changeFlavors(current.flavors || []) };
+    } else {
+      row.item.flavors = current.flavors || [];
+    }
+  }
+  // Older apps don't yet know these bundled categories.
+  if (["assorted-drinks", "lemonades"].includes(editor.row?.baseCategory)) {
+    row.created_at = "2026-01-01T00:00:00Z";
+  }
+  await upsert("menu_items", [row]);
+}
+async function editFlavor(removeId = null) {
   const e = S.edit;
-  if (!e || e.id !== MOCHI_CHEESE || e.busy) return;
+  if (!isAdmin() || !e || e.busy || ![MOCHI_CHEESE, RICH_JUICE].includes(e.id)) return;
   keepEditor();
   const ru = (e.typed["e-flavor-ru"] || "").trim(), en = (e.typed["e-flavor-en"] || "").trim();
-  if (!ru) { e.error = "Введите название вкуса."; return render(); }
-  if (e.row.item.flavors?.some(f => f.name.ru.toLowerCase() === ru.toLowerCase())) {
+  if (removeId) {
+    const flavor = e.row.item.flavors?.find(f => f.id === removeId);
+    if (e.id !== RICH_JUICE || !flavor || !confirm("Убрать вкус «" + flavor.name.ru + "» из меню?")) return;
+  } else if (!ru) { e.error = "Введите название вкуса."; return render(); }
+  else if (e.row.item.flavors?.some(f => f.name.ru.toLowerCase() === ru.toLowerCase())) {
     e.error = "Такой вкус уже есть."; return render();
   }
   e.busy = true; e.error = null; render();
   try {
-    await rpc("append_mochi_cheese_flavor", { p_id: "f-" + crypto.randomUUID(), p_ru: ru, p_en: en || ru, p_zh: null });
+    if (e.id === RICH_JUICE) {
+      await saveMenuEdit({ id: e.id, section_id: e.row.section, category_id: e.row.category }, flavors => {
+        if (removeId) return flavors.filter(f => f.id !== removeId);
+        if (flavors.some(f => f.name.ru.trim().toLowerCase() === ru.toLowerCase())) throw new Error("flavor_exists");
+        return [...flavors, { id: "f-" + crypto.randomUUID(), name: loc(ru, en, e.typed["e-flavor-zh"] || "") }];
+      });
+    } else {
+      await rpc("append_mochi_cheese_flavor", { p_id: "f-" + crypto.randomUUID(), p_ru: ru, p_en: en || ru, p_zh: null });
+    }
     await loadAll();
     e.row = catalog().find(r => r.item.id === e.id);
-    e.typed["e-flavor-ru"] = e.typed["e-flavor-en"] = "";
-    toast("Вкус добавлен. Теперь загрузите фото в его строке.");
+    if (!removeId) e.typed["e-flavor-ru"] = e.typed["e-flavor-en"] = e.typed["e-flavor-zh"] = "";
+    toast(removeId ? "Вкус убран" : "Вкус добавлен. Теперь загрузите фото в его строке.");
   } catch (error) { e.error = problem(error); }
   e.busy = false; render();
 }
@@ -573,7 +597,7 @@ async function saveItem() {
     if (e.isNew && !e.id) {
       await authed("/rest/v1/menu_items", { method: "POST", body: [row], prefer: "return=minimal" });
       e.id = item.id;
-    } else await upsert("menu_items", [row]);
+    } else await saveMenuEdit(row);
     if (priceRows.length) await upsert("prices", priceRows);
     for (const [id, a] of drop) if (S.prices[id]?.[a] != null || id === item.id) await authed(`/rest/v1/prices?item_id=eq.${enc(id)}&amount=eq.${a}`, { method: "DELETE" });
     if (e.isNew && e.newPhoto) {
@@ -589,7 +613,7 @@ async function saveItem() {
 async function setHidden(hidden) {
   const e = S.edit, item = { ...e.row.item, hidden };
   try {
-    if (!hidden || e.row.bundled) await upsert("menu_items", [{ id: item.id, section_id: e.row.section, category_id: e.row.category, item }]);
+    if (!hidden || e.row.bundled) await saveMenuEdit({ id: item.id, section_id: e.row.section, category_id: e.row.category, item });
     else await authed(`/rest/v1/menu_items?id=eq.${enc(item.id)}`, { method: "DELETE" });
     await loadAll(); toast(hidden ? "Убрано из меню" : "Вернулось в меню");
     if (!hidden || e.row.bundled) startEdit(item.id); else S.edit = null;
@@ -1662,19 +1686,7 @@ document.addEventListener("input", (ev) => {
   }
   if (ev.target.id === "b-text") S.broadcastText = ev.target.value;
 });
-document.addEventListener("load", ({ target }) => {
-  if (target instanceof HTMLImageElement && target.dataset.photoFallback) {
-    target.toggleAttribute("data-loaded", target.naturalWidth > 0);
-  }
-}, true);
 document.addEventListener("error", (ev) => {
-  const image = ev.target;
-  if (image instanceof HTMLImageElement && image.dataset.photoFallback) {
-    image.removeAttribute("data-loaded");
-    if (image.getAttribute("src") !== image.dataset.photoFallback) image.src = image.dataset.photoFallback;
-    else image.remove();
-    return;
-  }
   if (ev.target.id !== "pp-preview") return;
   ev.target.parentElement?.remove();
   const note = document.getElementById("pp-preview-error");
@@ -1831,7 +1843,8 @@ document.addEventListener("click", async (ev) => {
     case "new-item": if (S.catalogReady) { startNew(); render(); } return;
     case "close-edit": S.edit = null; return render();
     case "save-item": return saveItem();
-    case "add-flavor": return addMochiFlavor();
+    case "add-flavor": return editFlavor();
+    case "remove-flavor": return editFlavor(d.id);
     case "hide": if (confirm(S.edit.row.bundled ? "Убрать позицию из меню? Её можно будет вернуть." : "Удалить позицию насовсем?")) setHidden(true); return;
     case "unhide": return setHidden(false);
     case "restore":
@@ -1923,9 +1936,12 @@ window.addEventListener("storage", event => {
   if (S.session) void openStaffWorkspace();
   else render();
 });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && S.role) void photoIndex.refresh();
+});
 window.addEventListener("online", () => {
   if (S.roleState === "offline") void openStaffWorkspace();
-  else if (S.role) void loadPhotos();
+  else if (S.role) void photoIndex.refresh();
 });
 
 if (S.session) void openStaffWorkspace();
