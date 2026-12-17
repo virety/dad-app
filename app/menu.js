@@ -275,7 +275,10 @@ async function checkStaffRole(redirect = false) {
 const allItems = (m) => m.sections.flatMap(s => s.categories.flatMap(c => c.items));
 const isNewRow = (c) => c.created_at && (Date.now() - Date.parse(c.created_at)) < NEW_ITEM_DAYS * 864e5;
 const RICH_JUICE = "rich-juice";
-const validJuiceFlavor = (item, id) => !!item?.flavors?.some(f => f.id === id);
+const isMochi = id => id === "mochi" || id === "c1795649043";
+const requiresFlavor = id => id === RICH_JUICE || isMochi(id);
+const validFlavor = (item, id) => !!item?.flavors?.some(f => f.id === id);
+const bottledDrinks = new Set([RICH_JUICE, "water-sparkling", "water-still", "rich-soda"]);
 /** Same merge as CafeMenu.merged in the apps: admin edits replace bundled items, new ones go to «Новинки». */
 function merge() {
   const m = structuredClone(S.bundled);
@@ -288,6 +291,10 @@ function merge() {
         && (v.milk ?? null) === (variant.milk ?? null));
       if (base?.removableSauce) variant.removableSauce ??= base.removableSauce;
       if (base?.removableIngredients) variant.removableIngredients ??= base.removableIngredients;
+      if (item.id === "bowl-tuna") {
+        const sauce = base?.removableIngredients?.find(ingredient => ingredient.id === "kikkoman");
+        if (sauce && !variant.removableIngredients.some(ingredient => ingredient.id === sauce.id)) variant.removableIngredients.push(sauce);
+      }
     }
     return { ...row, item };
   });
@@ -315,14 +322,29 @@ function merge() {
   }
   const customCategories = new Map(custom.map(row => [row.id, row.category_id]));
   for (const section of m.sections) for (const category of section.categories) for (const item of category.items) {
+    if (isMochi(item.id)) item.flavors = (item.flavors || []).filter(f => !f.hidden);
+    // Bottled drinks in older carts were stored as one piece.
+    if (bottledDrinks.has(item.id) && item.variants.length === 1 && item.variants[0].unit === "ml") {
+      for (const line of S.cart) {
+        if (line.id !== item.id || line.amount !== 1 || line.milk || (line.unit && line.unit !== "pc")) continue;
+        line.amount = item.variants[0].amount;
+        if (line.unit === "pc") line.unit = "ml";
+      }
+    }
     const p = S.prices[item.id];
     if (p) for (const v of item.variants) if (p[v.amount] != null) v.price = p[v.amount];
     const whole = item.variants.find(v => v.unit === "cut" && v.amount === 1);
+    if (whole && section.id === "desserts" && !hasNutrition(whole.nutrition)) {
+      const slice = item.variants.filter(v => v.unit === "cut" && v.amount > 1 && hasNutrition(v.nutrition))
+        .sort((a, b) => a.amount - b.amount)[0];
+      if (slice) whole.nutrition = multiplyNutrition(slice.nutrition, slice.amount);
+    }
     if (!whole || section.id !== "desserts" || !CAKE_CATEGORIES.has(customCategories.get(item.id) || category.id) || CAKE_EXCLUSIONS.has(item.id)) continue;
     const wholePrice = whole.price ?? item.price ?? null;
     for (const amount of CAKE_DIAMETERS) {
       if (item.variants.some(v => v.amount === amount)) continue;
       item.variants.push({ amount, unit: "diameter", price: wholePrice == null ? null : wholePrice * cakeMultiplier(amount),
+        nutrition: multiplyNutrition(whole.nutrition, cakeMultiplier(amount)), per100: whole.per100,
         allergens: whole.allergens, mayContain: whole.mayContain });
     }
   }
@@ -354,7 +376,7 @@ function available(id, flavor, variant) {
   if (isCakePreorder(variant)) return cakePreorderPrice(id, variant, flavor) != null && !S.stop.has(diameterStopKey(id, variant.amount));
   return S.stock[id]?.left_units !== 0 && (!flavorKey || S.stock[flavorKey]?.left_units !== 0);
 }
-const itemAvailable = (item) => offeredVariants(item).some(v => (item.flavors?.length || item.id === RICH_JUICE)
+const itemAvailable = (item) => offeredVariants(item).some(v => (item.flavors?.length || requiresFlavor(item.id))
   ? item.flavors?.some(f => available(item.id, f.id, v)) : available(item.id, null, v));
 const photoIndex = createPhotoIndex(photos => {
   if (JSON.stringify(S.photos) === JSON.stringify(photos)) return;
@@ -536,22 +558,26 @@ function findAddons(list, q, norm, words) {
 }
 function resolve(l) {
   const item = findItem(l.id); if (!item) return null;
-  if (l.id === RICH_JUICE && !validJuiceFlavor(item, l.flavor)) return null;
+  if (requiresFlavor(l.id) && !validFlavor(item, l.flavor)) return null;
   const v = item.variants.find(v => v.amount === l.amount && (v.milk || null) === (l.milk || null) && (!l.unit || v.unit === l.unit));
   if (v) return { item, v };
   return l.unit === "diameter" ? { item, v: { amount: l.amount, unit: l.unit } } : null;
 }
 function cartLineAvailable(line) {
   const variant = resolve(line)?.v;
-  if (line.id === RICH_JUICE && !variant) return false;
+  if (requiresFlavor(line.id) && !variant) return false;
   return (line.unit !== "diameter" || !!variant) && !cartPreparationChanged(line, variant) && available(line.id, line.flavor, variant);
 }
-async function refreshJuiceForOrder() {
+async function refreshFlavorsForOrder() {
+  const ids = [...new Set(S.cart.map(l => l.id).filter(requiresFlavor))];
+  if (!ids.length) return;
   const cart = JSON.stringify(S.cart);
-  const rows = await boundedRequest(signal => api("/rest/v1/menu_items?id=eq.rich-juice&select=*", { signal }));
-  S.custom = S.custom.filter(row => row.id !== RICH_JUICE).concat(rows);
+  const filter = ids.length === 1 ? "eq." + ids[0] : "in.(" + ids.join(",") + ")";
+  const rows = await boundedRequest(signal => api("/rest/v1/menu_items?id=" + filter + "&select=*", { signal }));
+  S.custom = S.custom.filter(row => !ids.includes(row.id)).concat(rows);
   merge();
   if (cart !== JSON.stringify(S.cart)) throw { code: "order_changed" };
+  if (S.cart.some(l => isMochi(l.id) && !cartLineAvailable(l))) throw { code: "mochi_removed" };
   if (S.cart.some(l => l.id === RICH_JUICE && !cartLineAvailable(l))) throw { code: "flavor_removed" };
 }
 function cartPreparationChanged(line, variant) {
@@ -562,7 +588,7 @@ function draftVariant(item, draft) {
   return offeredVariants(item).find(v => v.amount === draft.size && (v.milk || null) === draft.milk) || defVariant(item);
 }
 function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
-  if (item.id === RICH_JUICE && !validJuiceFlavor(item, flavor)) return;
+  if (requiresFlavor(item.id) && !validFlavor(item, flavor)) return;
   const temperature = drinkTemperature(item.id, selection);
   const askIce = needsIceAnswer(item.id, temperature);
   if (askIce && typeof selection.diluteIce !== "boolean") return;
@@ -588,24 +614,28 @@ const variantCartCount = (item, variant, flavor) => S.cart.reduce((count, line) 
     && (line.flavor || null) === (flavor || null) ? line.quantity : 0), 0);
 const cartUnits = (quantity) => t(`${quantity} шт.`, `${quantity} ${quantity === 1 ? "item" : "items"}`);
 const NUTRIENTS = ["kcal", "protein", "fat", "carbs"];
+const hasNutrition = n => n && NUTRIENTS.every(key => Number.isFinite(n[key]));
+const multiplyNutrition = (n, factor) => hasNutrition(n)
+  ? Object.fromEntries(NUTRIENTS.map(key => [key, n[key] * factor])) : null;
+const nutritionSource = (item, variant, flavor) => isMochi(item?.id)
+  ? item.flavors?.find(f => f.id === flavor) : variant;
 const withoutSauce = (sauceName) => t("Без соуса", "No sauce") + (L(sauceName) ? " · " + L(sauceName) : "");
 function excludedComponents(variant, selection) {
   const ingredients = selectedIngredients(variant, selection);
   return selection.noSauce === true && variant?.removableSauce ? [variant.removableSauce, ...ingredients] : ingredients;
 }
-function portionNutrition(variant, excluded) {
-  const base = variant?.nutrition;
-  if (!base || !NUTRIENTS.every(key => Number.isFinite(base[key]))) return null;
-  if (excluded.some(component => !component.nutrition || !NUTRIENTS.every(key => Number.isFinite(component.nutrition[key])))) return null;
+function portionNutrition(source, excluded) {
+  const base = source?.nutrition;
+  if (!hasNutrition(base) || excluded.some(component => !hasNutrition(component.nutrition))) return null;
   return Object.fromEntries(NUTRIENTS.map(key => [key, Math.max(0, excluded.reduce((left, component) => left - component.nutrition[key], base[key]))]));
 }
 function cartNutrition() {
   let incomplete = false, estimate = false, count = 0;
   const total = { kcal: 0, protein: 0, fat: 0, carbs: 0 };
   for (const l of S.cart) {
-    const variant = resolve(l)?.v;
+    const { item, v: variant } = resolve(l) || {};
     const excluded = excludedComponents(variant, l);
-    const portion = portionNutrition(variant, excluded);
+    const portion = portionNutrition(nutritionSource(item, variant, l.flavor), excluded);
     if (!portion) { incomplete = true; continue; }
     count++;
     estimate ||= excluded.length > 0;
@@ -615,12 +645,21 @@ function cartNutrition() {
   total.kcal = Math.round(total.kcal);
   return { total, incomplete, estimate };
 }
+// These two choices are not part of the server's allowlist of ingredient IDs.
+const sauceNotes = new Map([
+  ["bowl-tuna:kikkoman", "Без соуса Кикоман"],
+  ["c1794787945:casserole-sauce", "Без сметанного соуса"],
+]);
 function orderLines() {
   return S.cart.map(l => {
     const r = resolve(l); if (!r) return null;
     const f = r.item.flavors?.find(f => f.id === l.flavor);
-    const omissions = selectedIngredients(r.v, l).map(ingredient => ingredient.id);
-    const preparation = drinkSummary(l, "ru");
+    const notes = [drinkSummary(l, "ru")], omissions = [];
+    for (const ingredient of selectedIngredients(r.v, l)) {
+      const note = sauceNotes.get(l.id + ":" + ingredient.id);
+      if (note) notes.push(note); else omissions.push(ingredient.id);
+    }
+    const preparation = notes.filter(Boolean).join(" · ");
     return { item_id: r.item.id, title: r.item.name.ru, amount: r.v.amount, unit: r.v.unit,
       milk: r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][0] : null, flavor_id: f?.id || null, flavor: f?.name.ru || null,
       quantity: l.quantity, price: unitPrice(l, r),
@@ -686,7 +725,7 @@ function milkDiff(item, amount, milk) {
   return a != null && b != null ? a - b : 0;
 }
 function unitPrice(l, r = resolve(l)) { const p = r && sortPrice(r.item, r.v, l.flavor); return p == null ? null : p + addonsOf(l).reduce((s, a) => s + a.price, 0); }
-const cartTotal = () => { const ls = orderLines(); return ls.length && !S.cart.some(l => l.id === RICH_JUICE && !resolve(l)) && ls.every(l => l.price != null) ? ls.reduce((a, l) => a + l.price * l.quantity, 0) : null; };
+const cartTotal = () => { const ls = orderLines(); return ls.length && !S.cart.some(l => requiresFlavor(l.id) && !resolve(l)) && ls.every(l => l.price != null) ? ls.reduce((a, l) => a + l.price * l.quantity, 0) : null; };
 /** The cart before promotions, when there is a discount in it. */
 function cartFullTotal() {
   let sum = 0;
@@ -990,7 +1029,7 @@ function itemRow(item) {
   const fresh = S.freshItems.includes(item);
   return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, true)}
     <div class="row-content"><div class="info">${fresh ? `<span class="badge">${newLabel()}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
-      ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (v.nutrition ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
+      ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (!isMochi(item.id) && hasNutrition(v.nutrition) ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
     ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${priceLabel(p, from)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
 }
 function topBar(right = "") {
@@ -1024,6 +1063,45 @@ function renderMenu() {
   }
   return `<div class="page wide">${topBar()}${search}${body}</div>`;
 }
+
+let categoryJump = null;
+function syncCategory(reveal = false) {
+  if (pageScrollBeforeSheet != null) return;
+  const rail = $app.querySelector(".page.wide > .chips");
+  if (!rail?.childElementCount) { categoryJump = null; return; }
+  const headings = rail.parentElement.querySelectorAll(".heading[id^='cat-']");
+  const edge = parseFloat(getComputedStyle(headings[0]).scrollMarginTop);
+  const remaining = document.documentElement.scrollHeight - document.documentElement.clientHeight - window.scrollY;
+  const bottom = window.scrollY > 0 && remaining <= 1;
+  let index = 0;
+  while (index + 1 < headings.length && headings[index + 1].getBoundingClientRect().top <= edge + 1) index++;
+
+  // Держим выбранный чип, пока движемся к нему. У коротких разделов внизу одна точка прокрутки.
+  if (categoryJump) {
+    const target = Array.from(headings).findIndex(h => h.id === categoryJump.id);
+    const distance = target < 0 ? Infinity : Math.abs(Math.min(remaining, headings[target].getBoundingClientRect().top - edge));
+    if (target < 0 || distance > categoryJump.distance + 1 || (!bottom && distance <= 1)) categoryJump = null;
+    else { index = target; categoryJump.distance = distance; }
+  }
+  if (bottom && !categoryJump) index = headings.length - 1;
+
+  const chip = rail.children[index], previous = rail.querySelector(".on");
+  if (previous === chip && !reveal) return;
+  previous?.classList.remove("on");
+  previous?.removeAttribute("aria-current");
+  chip.classList.add("on");
+  chip.setAttribute("aria-current", "true");
+  const bounds = rail.getBoundingClientRect(), rect = chip.getBoundingClientRect();
+  if (rect.left < bounds.left || rect.right > bounds.right) {
+    rail.scrollLeft += (rect.left + rect.right - bounds.left - bounds.right) / 2;
+  }
+}
+window.addEventListener("scroll", () => syncCategory(), { passive: true });
+window.addEventListener("resize", () => syncCategory(true));
+// A user can interrupt a smooth jump before its target reaches the header.
+window.addEventListener("scrollend", () => {
+  if (categoryJump?.distance > 1) { categoryJump = null; syncCategory(); }
+});
 
 function installHint() {
   const standalone = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
@@ -1108,14 +1186,15 @@ function renderItem() {
   if (!sizes.includes(st.size)) st.size = defVariant(item).amount;
   // No flavor at first: the photo of all of them shows until the guest picks one.
   st.flavor ??= null;
-  if (item.id === RICH_JUICE && !validJuiceFlavor(item, st.flavor)) st.flavor = null;
+  if (requiresFlavor(item.id) && !validFlavor(item, st.flavor)) st.flavor = null;
   const v = draftVariant(item, st);
   const inCart = variantCartCount(item, v, st.flavor);
   const excluded = excludedComponents(v, st);
-  const nutrition = portionNutrition(v, excluded);
+  const source = nutritionSource(item, v, st.flavor);
+  const nutrition = portionNutrition(source, excluded);
   const chosenExtra = addonsFor(item).filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
   const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null;
-  const isAvailable = available(item.id, st.flavor, v) && (item.id !== RICH_JUICE || itemAvailable(item));
+  const isAvailable = available(item.id, st.flavor, v) && (!requiresFlavor(item.id) || itemAvailable(item));
   const p = sortPrice(item, v, st.flavor) == null ? null : sortPrice(item, v, st.flavor) + chosenExtra;
   const temperature = drinkTemperature(item.id, st);
   const askIce = needsIceAnswer(item.id, temperature);
@@ -1136,6 +1215,7 @@ function renderItem() {
         ${item.description ? `<p class="item-copy item-description">${productText(L(item.description))}</p>` : ""}
         ${addonsFor(item).length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(addonsFor(item)).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
+      ${bottledDrinks.has(item.id) && v.unit === "ml" && sizes.length === 1 ? `<div class="label">${t("Объём", "Size", "容量")} · ${v.amount} ${unit(v.unit)}</div>` : ""}
       ${isCut(item) ? renderCakeChoices(item, variants, st)
         : sizes.length > 1 ? `<div class="label">${t("Объём", "Size")}</div><div class="wrap">${sizes.map(s => `<button class="chip ${s === st.size ? "on" : ""}" data-size="${s}">${s} ${unit(item.variants[0].unit)}</button>`).join("")}</div>` : ""}
       ${renderDrinkChoices(item.id, st, temperature, askIce)}
@@ -1144,16 +1224,17 @@ function renderItem() {
           `<button class="chip on" data-unextra="${esc(a.id)}">${esc(addonName(a))}${a.price ? " +" + price(a.price) : ""} ✕</button>`).join("")}</div>` : ""}
         <button class="btn line" data-act="extras-open">${(st.addons || []).length ? t("Изменить добавки", "Change add-ons") : t("Выбрать добавки", "Choose add-ons")}</button>` : ""}
       ${milks.length > 1 ? `<div class="label">${t("Молоко", "Milk")}</div><div class="wrap">${milks.map(m => `<button class="chip ${m === st.milk ? "on" : ""}" data-milk="${m}">${MILKS[m][S.lang === "ru" ? 0 : 1]}${milkDiff(item, st.size, m) > 0 ? " +" + price(milkDiff(item, st.size, m)) : ""}</button>`).join("")}</div>` : ""}
-      ${item.flavors ? `<div class="label">${item.choice ? esc(L(item.choice)) : groups.some(Boolean) ? t("Сорт", "Tea") : t("Вкус", "Flavor")}</div>${groups.map(g =>
+      ${item.flavors?.length ? `<div class="label">${item.choice ? esc(L(item.choice)) : groups.some(Boolean) ? t("Сорт", "Tea") : t("Вкус", "Flavor")}</div>${groups.map(g =>
         (g ? `<div class="muted small" style="font-weight:700">${esc(L(g))}</div>` : "") + `<div class="wrap">${item.flavors.filter(f => JSON.stringify(f.group || null) === JSON.stringify(g)).map(f => {
           const sp = showSortPrices ? sortPrice(item, v, f.id) : null;
           return `<button class="chip word-chip word-label ${f.id === st.flavor ? "on" : ""}" data-flavor="${esc(f.id)}" ${available(item.id, f.id, v) ? "" : "disabled"}>${productText(L(f.name))}${sp != null ? " · " + price(sp) : ""}</button>`; }).join("")}</div>`).join("")}` : ""}
       ${renderCustomization(v, st)}
       ${nutrition ? `<div class="label">${t("Пищевая ценность", "Nutrition")}</div><div class="table">
         <div><span>${t("На порцию", "Per serving")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
-        ${!excluded.length && v.per100 ? `<div><span>${t("На 100 г", "Per 100 g")}</span><b>${kbju(v.per100)}</b></div>` : ""}</div>
+        ${!excluded.length && hasNutrition(source.per100) ? `<div><span>${t("На 100 г", "Per 100 g")}</span><b>${kbju(source.per100)}</b></div>` : ""}</div>
         <div class="note">${t("Ккал / Б / Ж / У", "Kcal / P / F / C")}</div>`
-        : excluded.length ? `<p class="note">${t("КБЖУ для этого состава пока нет", "Nutrition for these options is unavailable")}</p>` : ""}
+        : excluded.length ? `<p class="note">${t("КБЖУ для этого состава пока нет", "Nutrition for these options is unavailable")}</p>`
+          : isMochi(item.id) && st.flavor ? `<p class="note">${t("КБЖУ для этого вкуса пока нет", "Nutrition for this flavor is unavailable", "暂无此口味的营养信息")}</p>` : ""}
       <div class="label">${t("Аллергены", "Allergens")}</div>
       <div style="font-size:14px">${v.allergens?.length ? `<b>${t("Содержит:", "Contains:")}</b> ${al(v.allergens)}` : ""}
         ${v.mayContain?.length ? `<div><b>${t("Может содержать:", "May contain:")}</b> ${al(v.mayContain)}</div>` : ""}
@@ -1164,7 +1245,7 @@ function renderItem() {
       ? `${t("В корзине", "In cart")} · ${cartUnits(inCart)}` : ""}</span>${inCart
       ? `<button data-tab="order">${t("К корзине", "Go to cart")}</button>` : ""}</div>
       <div class="in"><div class="qty"><button data-act="minus">−</button><span>${st.qty}</span><button data-act="plus">+</button></div>
-      <button class="btn" id="item-add" data-act="add" ${ok ? "" : "disabled"}>${item.id === RICH_JUICE && !isAvailable ? t("Нет в наличии", "Out of stock") : item.flavors && !st.flavor ? (item.choice ? t("Выберите ", "Choose a ") + esc(L(item.choice).toLowerCase()) : groups.some(Boolean) ? t("Выберите сорт", "Choose a tea") : t("Выберите вкус", "Choose a flavor"))
+      <button class="btn" id="item-add" data-act="add" ${ok ? "" : "disabled"}>${requiresFlavor(item.id) && !isAvailable ? t("Нет в наличии", "Out of stock") : item.flavors && !st.flavor ? (item.choice ? t("Выберите ", "Choose a ") + esc(L(item.choice).toLowerCase()) : groups.some(Boolean) ? t("Выберите сорт", "Choose a tea") : t("Выберите вкус", "Choose a flavor"))
         : !isAvailable ? t("Нет в наличии", "Out of stock") : !enough ? t("Уменьшите количество", "Reduce quantity")
           : waitingOnIce ? t("Выберите, нужен ли лёд", "Choose whether to add ice", "请选择是否加冰")
           : (isCakePreorder(v) ? t("В предзаказ", "Add to pre-order") : inCart ? t("Добавить ещё", "Add more") : t("В заказ", "Add to order")) + (p != null ? " · " + price(p * st.qty) : "")}</button></div></div>
@@ -1366,9 +1447,9 @@ function renderCart() {
   const over = overStock();
   const lines = S.cart.map((l, i) => {
     const r = resolve(l);
-    if (!r && l.id === RICH_JUICE) return `<div class="row"><div class="info"><span class="name word-label">${productText(L(findItem(l.id)?.name) || t("Сок Rich","Rich Juice","Rich 果汁"))}</span>
+    if (!r && requiresFlavor(l.id)) return `<div class="row"><div class="info"><span class="name word-label">${productText(L(findItem(l.id)?.name) || (isMochi(l.id) ? t("Моти", "Mochi", "麻糬") : t("Сок Rich","Rich Juice","Rich 果汁")))}</span>
       <span class="out">${t("Вкус недоступен", "Flavor unavailable", "此口味已售罄")}</span></div>
-      <button class="link" data-act="remove-juice" data-index="${i}">${t("Убрать", "Remove")}</button></div>`;
+      <button class="link" data-act="remove-unavailable-flavor" data-index="${i}">${t("Убрать", "Remove")}</button></div>`;
     if (!r) return l.unit === "diameter" ? `<div class="row"><div class="info"><span class="name word-label">${productText(L(l.name) || t("Торт", "Cake"))}</span>
       <span class="out">${diameterText(l.amount)} · ${t("Размер недоступен", "Size unavailable")}</span></div>
       <button class="link" data-remove-diameter="${i}">${t("Убрать", "Remove")}</button></div>` : "";
@@ -1631,6 +1712,7 @@ function render() {
   const modal = promoSheet || $app.querySelector(".extras") || itemSheet;
   for (const child of $app.children) child.inert = Boolean(modal && child !== modal);
   syncPageScroll(itemSheet || S.pay || promoSheet, keepScroll);
+  syncCategory();
   const street = document.getElementById("c-street");
   if (street) {
     const expanded = !document.getElementById("delivery-streets").hidden;
@@ -1666,6 +1748,7 @@ const errorText = (e) => ({
   pilot_counter_only: t("Выберите оплату на кассе.", "Choose payment at the counter."),
   payment_expired: t("Время оплаты истекло. Если вы уже отправили деньги, обратитесь к бариста.", "The payment window expired. If you already paid, contact the barista."),
   order_changed: t("Заказ уже изменился. Проверьте его статус.", "The order has changed. Check its status."),
+  mochi_removed: t("Выбранный вкус моти недоступен. Уберите его из корзины и выберите другой.", "This mochi flavor is unavailable. Remove it and pick another.", "此麻糬口味已售罄，请从购物车中移除并选择其他口味。"),
   flavor_removed: t("Выбранный вкус сока закончился. Уберите его из корзины и выберите другой.", "This juice flavor is unavailable. Remove it and pick another.", "此果汁口味已售罄，请从购物车中移除并选择其他口味。"),
   sbp_unavailable: t("Для этого заказа выберите оплату на кассе.", "Choose payment at the counter for this order."),
   sbp_cancel_contact: t("Для отмены после отметки об оплате обратитесь к бариста.", "Contact the barista to cancel after marking the order as paid."),
@@ -1889,8 +1972,13 @@ document.addEventListener("click", async (e) => {
     S.promoPostId = d.promoPost; render(); document.getElementById("promo-post-title")?.focus({ preventScroll: true }); return;
   }
   if (d.item) { openItemDetail(d.item, b); return; }
-  if (d.section) { S.section = d.section; render(); return; }
-  if (d.cat) { document.getElementById("cat-" + d.cat)?.scrollIntoView({ behavior: "smooth" }); return; }
+  if (d.section) { categoryJump = null; S.section = d.section; render(); return; }
+  if (d.cat) {
+    categoryJump = { id: "cat-" + d.cat, distance: Infinity };
+    document.getElementById(categoryJump.id)?.scrollIntoView({ behavior: "smooth" });
+    syncCategory(true);
+    return;
+  }
   if (d.size) { S.item.size = +d.size; render(); return; }
   if (d.milk) { S.item.milk = d.milk; render(); return; }
   if (d.flavor) { S.item.flavor = d.flavor; render(); return; }
@@ -1908,9 +1996,9 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.itemSauce != null || d.omit != null) { updateIngredientSelection(d); return; }
-  if (d.removeDiameter != null || d.act === "remove-juice") {
+  if (d.removeDiameter != null || d.act === "remove-unavailable-flavor") {
     const i = +(d.removeDiameter ?? d.index);
-    if (!c.busy && (S.cart[i]?.unit === "diameter" || S.cart[i]?.id === RICH_JUICE)) {
+    if (!c.busy && (S.cart[i]?.unit === "diameter" || requiresFlavor(S.cart[i]?.id))) {
       S.cart.splice(i, 1);
       c.error = null;
       if (!S.cart.length) c.sbpEarlyAccess = false;
@@ -2081,7 +2169,7 @@ document.addEventListener("click", async (e) => {
       const payment = delivery || c.sbpEarlyAccess ? "sbp_early" : c.payment;
       const generation = sessionManager.generation;
       try {
-        if (S.cart.some(l => l.id === RICH_JUICE)) await refreshJuiceForOrder();
+        await refreshFlavorsForOrder();
         if (generation !== sessionManager.generation) break;
         const tk = await token();
         if (!tk) throw Object.assign(new Error(), { code: S.session ? "auth_unavailable" : "login_required" });
@@ -2192,7 +2280,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json?v=2.0.15").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.16").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();

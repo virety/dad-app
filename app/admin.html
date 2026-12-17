@@ -100,6 +100,9 @@
     padding: 22px 26px 40px; box-shadow: -12px 0 40px rgba(40,54,154,.18); animation: slide .18s ease-out; }
   @keyframes slide { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
   .panel h2:first-child { margin-top: 0; }
+  .mochi-flavor { border-bottom: 1px solid var(--hair); padding: 12px 0; }
+  .flavor-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 0 8px; }
+  .flavor-fields .field { margin-top: 4px; padding-inline: 7px; }
   .card { border: 1.5px solid var(--rule); border-radius: 14px; padding: 14px 16px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
   .tile { border: 1.5px solid var(--blue); border-radius: 14px; padding: 10px 12px; }
@@ -160,7 +163,7 @@
   </div>
 </dialog>
 <div id="root"></div>
-<script src="./common.js?v=2.0.15"></script>
-<script src="./admin.js?v=2.0.15"></script>
+<script src="./common.js?v=2.0.16"></script>
+<script src="./admin.js?v=2.0.16"></script>
 </body>
 </html>

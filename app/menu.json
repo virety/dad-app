@@ -1089,10 +1089,31 @@
                   "removableSauce": {
                     "name": {
                       "ru": "Ореховый соус",
-                      "en": "Nut sauce"
+                      "en": "Nut sauce",
+                      "zh": "坚果酱"
+                    },
+                    "nutrition": {
+                      "kcal": 41,
+                      "protein": 0.27,
+                      "fat": 3.69,
+                      "carbs": 1.77
                     }
                   },
                   "removableIngredients": [
+                    {
+                      "id": "kikkoman",
+                      "name": {
+                        "ru": "Соус Кикоман",
+                        "en": "Kikkoman dressing",
+                        "zh": "龟甲万调味酱"
+                      },
+                      "nutrition": {
+                        "kcal": 25,
+                        "protein": 0.9,
+                        "fat": 1.935,
+                        "carbs": 1.05
+                      }
+                    },
                     {
                       "id": "pumpkin-seeds",
                       "name": {
@@ -2834,7 +2855,13 @@
                     "gluten",
                     "nuts"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "fat": 22.934,
+                    "kcal": 377,
+                    "carbs": 37.233,
+                    "protein": 5.386
+                  }
                 },
                 {
                   "amount": 6,
@@ -2867,7 +2894,13 @@
                     "gluten",
                     "nuts"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "fat": 183.472,
+                    "kcal": 3016,
+                    "carbs": 297.864,
+                    "protein": 43.088
+                  }
                 }
               ],
               "ingredients": {
@@ -2901,7 +2934,13 @@
                     "peanuts",
                     "soy"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "fat": 37.326,
+                    "kcal": 545,
+                    "carbs": 46.1,
+                    "protein": 5.969
+                  }
                 },
                 {
                   "amount": 6,
@@ -2940,7 +2979,13 @@
                     "peanuts",
                     "soy"
                   ],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "fat": 298.608,
+                    "kcal": 4360,
+                    "carbs": 368.8,
+                    "protein": 47.752
+                  }
                 }
               ],
               "ingredients": {
@@ -2974,7 +3019,13 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "fat": 35.043,
+                    "kcal": 483,
+                    "carbs": 34.271,
+                    "protein": 7.04
+                  }
                 },
                 {
                   "amount": 6,
@@ -3013,7 +3064,13 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "fat": 280.344,
+                    "kcal": 3864,
+                    "carbs": 274.168,
+                    "protein": 56.32
+                  }
                 }
               ],
               "ingredients": {
@@ -3187,6 +3244,18 @@
                     "ru": "Клубника",
                     "en": "Strawberry",
                     "zh": "草莓"
+                  },
+                  "nutrition": {
+                    "kcal": 100,
+                    "protein": 1.0,
+                    "fat": 0.1,
+                    "carbs": 23.0
+                  },
+                  "per100": {
+                    "kcal": 210,
+                    "protein": 2.0,
+                    "fat": 0.3,
+                    "carbs": 51.0
                   }
                 },
                 {
@@ -3203,6 +3272,18 @@
                     "ru": "Маракуйя",
                     "en": "Passion fruit",
                     "zh": "百香果"
+                  },
+                  "nutrition": {
+                    "kcal": 90,
+                    "protein": 0.5,
+                    "fat": 0.1,
+                    "carbs": 21.0
+                  },
+                  "per100": {
+                    "kcal": 150,
+                    "protein": 1.0,
+                    "fat": 0.2,
+                    "carbs": 36.0
                   }
                 },
                 {
@@ -3211,6 +3292,18 @@
                     "ru": "Груша",
                     "en": "Pear",
                     "zh": "梨"
+                  },
+                  "nutrition": {
+                    "kcal": 90,
+                    "protein": 0.5,
+                    "fat": 0.1,
+                    "carbs": 21.0
+                  },
+                  "per100": {
+                    "kcal": 150,
+                    "protein": 1.0,
+                    "fat": 0.2,
+                    "carbs": 36.0
                   }
                 },
                 {
@@ -3219,6 +3312,18 @@
                     "ru": "Манго",
                     "en": "Mango",
                     "zh": "芒果"
+                  },
+                  "nutrition": {
+                    "kcal": 90,
+                    "protein": 0.5,
+                    "fat": 0.1,
+                    "carbs": 21.0
+                  },
+                  "per100": {
+                    "kcal": 150,
+                    "protein": 1.0,
+                    "fat": 0.2,
+                    "carbs": 36.0
                   }
                 },
                 {
@@ -3227,6 +3332,18 @@
                     "ru": "Банан",
                     "en": "Banana",
                     "zh": "香蕉"
+                  },
+                  "nutrition": {
+                    "kcal": 90,
+                    "protein": 0.5,
+                    "fat": 0.1,
+                    "carbs": 21.0
+                  },
+                  "per100": {
+                    "kcal": 150,
+                    "protein": 1.0,
+                    "fat": 0.2,
+                    "carbs": 37.0
                   }
                 },
                 {
@@ -3235,6 +3352,58 @@
                     "ru": "Карамель",
                     "en": "Caramel",
                     "zh": "焦糖"
+                  },
+                  "nutrition": {
+                    "kcal": 190,
+                    "protein": 2.0,
+                    "fat": 9.5,
+                    "carbs": 24.0
+                  },
+                  "per100": {
+                    "kcal": 250,
+                    "protein": 2.5,
+                    "fat": 13.0,
+                    "carbs": 32.0
+                  }
+                },
+                {
+                  "id": "coconut",
+                  "name": {
+                    "ru": "Кокос",
+                    "en": "Coconut",
+                    "zh": "椰子"
+                  },
+                  "nutrition": {
+                    "kcal": 230,
+                    "protein": 2.5,
+                    "fat": 13.0,
+                    "carbs": 24.0
+                  },
+                  "per100": {
+                    "kcal": 160,
+                    "protein": 2.0,
+                    "fat": 9.5,
+                    "carbs": 17.0
+                  }
+                },
+                {
+                  "id": "passion-currant",
+                  "name": {
+                    "ru": "Маракуйя — чёрная смородина",
+                    "en": "Passion fruit & blackcurrant",
+                    "zh": "百香果黑加仑"
+                  },
+                  "nutrition": {
+                    "kcal": 90,
+                    "protein": 0.5,
+                    "fat": 0.1,
+                    "carbs": 21.0
+                  },
+                  "per100": {
+                    "kcal": 150,
+                    "protein": 1.0,
+                    "fat": 0.2,
+                    "carbs": 36.0
                   }
                 }
               ]
@@ -3264,7 +3433,19 @@
                   ],
                   "mayContain": [
                     "soy"
-                  ]
+                  ],
+                  "nutrition": {
+                    "kcal": 170,
+                    "protein": 1.5,
+                    "fat": 9.0,
+                    "carbs": 22.0
+                  },
+                  "per100": {
+                    "kcal": 250,
+                    "protein": 2.0,
+                    "fat": 13.0,
+                    "carbs": 31.0
+                  }
                 }
               ],
               "ingredients": {
@@ -5941,8 +6122,8 @@
               "price": null,
               "variants": [
                 {
-                  "amount": 1,
-                  "unit": "pc",
+                  "amount": 200,
+                  "unit": "ml",
                   "allergens": [],
                   "mayContain": []
                 }
@@ -5997,10 +6178,16 @@
               "price": null,
               "variants": [
                 {
-                  "amount": 1,
-                  "unit": "pc",
+                  "amount": 330,
+                  "unit": "ml",
                   "allergens": [],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 0,
+                    "protein": 0,
+                    "fat": 0,
+                    "carbs": 0
+                  }
                 }
               ],
               "description": {
@@ -6019,10 +6206,16 @@
               "price": null,
               "variants": [
                 {
-                  "amount": 1,
-                  "unit": "pc",
+                  "amount": 500,
+                  "unit": "ml",
                   "allergens": [],
-                  "mayContain": []
+                  "mayContain": [],
+                  "nutrition": {
+                    "kcal": 0,
+                    "protein": 0,
+                    "fat": 0,
+                    "carbs": 0
+                  }
                 }
               ],
               "description": {
@@ -6041,8 +6234,8 @@
               "price": null,
               "variants": [
                 {
-                  "amount": 1,
-                  "unit": "pc",
+                  "amount": 330,
+                  "unit": "ml",
                   "allergens": [],
                   "mayContain": []
                 }
