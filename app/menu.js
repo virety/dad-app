@@ -247,6 +247,7 @@ const rpc = (name, args, token, signal) => api("/rest/v1/rpc/" + name, { method:
 
 const sessionManager = createSessionManager(S, {
   onReplace() {
+    avatar?.reset();
     S.role = null;
     S.history = [];
     S.checkout.busy = false;
@@ -257,6 +258,10 @@ const sessionManager = createSessionManager(S, {
   onExpire: render,
 });
 const { saveSession, token } = sessionManager;
+const avatar = window.createAvatarEditor?.({
+  t, session: sessionManager, userID: () => guestPhone() && S.session.id,
+  render: () => { if (S.tab === "account") render(); }
+});
 
 async function checkStaffRole(redirect = false) {
   const generation = sessionManager.generation;
@@ -279,6 +284,7 @@ const isMochi = id => id === "mochi" || id === "c1795649043";
 const requiresFlavor = id => id === RICH_JUICE || isMochi(id);
 const validFlavor = (item, id) => !!item?.flavors?.some(f => f.id === id);
 const bottledDrinks = new Set([RICH_JUICE, "water-sparkling", "water-still", "rich-soda"]);
+const itemSections = new WeakMap();
 /** Same merge as CafeMenu.merged in the apps: admin edits replace bundled items, new ones go to «Новинки». */
 function merge() {
   const m = structuredClone(S.bundled);
@@ -322,7 +328,8 @@ function merge() {
   }
   const customCategories = new Map(custom.map(row => [row.id, row.category_id]));
   for (const section of m.sections) for (const category of section.categories) for (const item of category.items) {
-    if (isMochi(item.id)) item.flavors = (item.flavors || []).filter(f => !f.hidden);
+    itemSections.set(item, section.id);
+    if (requiresFlavor(item.id)) item.flavors = (item.flavors || []).filter(f => !f.hidden);
     // Bottled drinks in older carts were stored as one piece.
     if (bottledDrinks.has(item.id) && item.variants.length === 1 && item.variants[0].unit === "ml") {
       for (const line of S.cart) {
@@ -617,8 +624,30 @@ const NUTRIENTS = ["kcal", "protein", "fat", "carbs"];
 const hasNutrition = n => n && NUTRIENTS.every(key => Number.isFinite(n[key]));
 const multiplyNutrition = (n, factor) => hasNutrition(n)
   ? Object.fromEntries(NUTRIENTS.map(key => [key, n[key] * factor])) : null;
-const nutritionSource = (item, variant, flavor) => isMochi(item?.id)
-  ? item.flavors?.find(f => f.id === flavor) : variant;
+function meanNutrition(values) {
+  if (!values.length) return null;
+  const result = Object.fromEntries(NUTRIENTS.map(key => [key,
+    values.reduce((sum, n) => sum + n[key], 0) / values.length]));
+  result.kcal = Math.round(result.kcal);
+  return result;
+}
+function nutritionSource(item, variant, flavor, preview = false) {
+  const flavors = item?.flavors?.filter(f => !f.hidden) || [];
+  if (!isMochi(item?.id) && !flavors.some(f => hasNutrition(f.nutrition) || hasNutrition(f.per100))) return variant;
+  if (flavor || !preview) return flavors.find(f => f.id === flavor);
+  if (flavors.length <= 1) return flavors[0];
+  const known = flavors.map(f => f.nutrition).filter(hasNutrition);
+  return { nutrition: meanNutrition(known), per100: meanNutrition(flavors.map(f => f.per100).filter(hasNutrition)),
+    average: true, partial: known.length < flavors.length };
+}
+function missingNutrition(item) {
+  switch (itemSections.get(item)) {
+    case "kitchen": return t("КБЖУ уточняется у повара", "Checking nutrition with the chef", "正在向厨师确认营养信息");
+    case "desserts": return t("КБЖУ уточняется у кондитера", "Checking nutrition with the pastry chef", "正在向甜点师确认营养信息");
+    case "bar": return t("КБЖУ уточняется у бариста", "Checking nutrition with the barista", "正在向咖啡师确认营养信息");
+    default: return t("КБЖУ уточняется", "Checking nutrition", "正在确认营养信息");
+  }
+}
 const withoutSauce = (sauceName) => t("Без соуса", "No sauce") + (L(sauceName) ? " · " + L(sauceName) : "");
 function excludedComponents(variant, selection) {
   const ingredients = selectedIngredients(variant, selection);
@@ -1020,6 +1049,9 @@ function closePromoPost() {
 
 function itemRow(item) {
   const v = defVariant(item), ok = itemAvailable(item);
+  const source = nutritionSource(item, v, null, true);
+  const facts = hasNutrition(source?.nutrition)
+    ? (source.average ? "≈ " : "") + kbju(source.nutrition) : missingNutrition(item);
   const { p, promo, fullP, from } = menuPrice(item, v, ok);
   const sizes = isCut(item) ? offeredVariants(item).filter(v => v.unit === "cut").map(v => cutText(v.amount)).join(" · ")
     : [...new Set(item.variants.map(v => v.amount))].join(" / ") + " " + unit(v.unit);
@@ -1029,7 +1061,7 @@ function itemRow(item) {
   const fresh = S.freshItems.includes(item);
   return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, true)}
     <div class="row-content"><div class="info">${fresh ? `<span class="badge">${newLabel()}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
-      ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? (!isMochi(item.id) && hasNutrition(v.nutrition) ? `<span class="kbju">${kbju(v.nutrition)}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
+      ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? `<span class="kbju">${facts}</span>` : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
     ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${priceLabel(p, from)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
 }
 function topBar(right = "") {
@@ -1190,8 +1222,11 @@ function renderItem() {
   const v = draftVariant(item, st);
   const inCart = variantCartCount(item, v, st.flavor);
   const excluded = excludedComponents(v, st);
-  const source = nutritionSource(item, v, st.flavor);
+  const source = nutritionSource(item, v, st.flavor, true);
   const nutrition = portionNutrition(source, excluded);
+  const factsTitle = source?.average
+    ? (source.partial ? t("Среднее по вкусам с данными", "Average of flavors with data", "有营养数据的口味平均值") : t("Среднее по вкусам", "Flavor average", "各口味平均值"))
+    : t("Пищевая ценность", "Nutrition", "营养成分");
   const chosenExtra = addonsFor(item).filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
   const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null;
   const isAvailable = available(item.id, st.flavor, v) && (!requiresFlavor(item.id) || itemAvailable(item));
@@ -1229,12 +1264,11 @@ function renderItem() {
           const sp = showSortPrices ? sortPrice(item, v, f.id) : null;
           return `<button class="chip word-chip word-label ${f.id === st.flavor ? "on" : ""}" data-flavor="${esc(f.id)}" ${available(item.id, f.id, v) ? "" : "disabled"}>${productText(L(f.name))}${sp != null ? " · " + price(sp) : ""}</button>`; }).join("")}</div>`).join("")}` : ""}
       ${renderCustomization(v, st)}
-      ${nutrition ? `<div class="label">${t("Пищевая ценность", "Nutrition")}</div><div class="table">
-        <div><span>${t("На порцию", "Per serving")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
-        ${!excluded.length && hasNutrition(source.per100) ? `<div><span>${t("На 100 г", "Per 100 g")}</span><b>${kbju(source.per100)}</b></div>` : ""}</div>
-        <div class="note">${t("Ккал / Б / Ж / У", "Kcal / P / F / C")}</div>`
-        : excluded.length ? `<p class="note">${t("КБЖУ для этого состава пока нет", "Nutrition for these options is unavailable")}</p>`
-          : isMochi(item.id) && st.flavor ? `<p class="note">${t("КБЖУ для этого вкуса пока нет", "Nutrition for this flavor is unavailable", "暂无此口味的营养信息")}</p>` : ""}
+      ${nutrition ? `<div class="label">${factsTitle}</div><div class="table facts">
+        <div><span>${t("На порцию", "Per serving", "每份")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length || source.average ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
+        ${!excluded.length && hasNutrition(source.per100) ? `<div><span>${v.unit === "ml" ? t("На 100 мл", "Per 100 ml", "每100毫升") : t("На 100 г", "Per 100 g", "每100克")}</span><b>${source.average ? "≈ " : ""}${kbju(source.per100)}</b></div>` : ""}</div>
+        <div class="note">${t("Ккал / Б / Ж / У", "Kcal / P / F / C", "千卡 / 蛋白 / 脂肪 / 碳水")}</div>`
+        : `<p class="note">${excluded.length ? t("КБЖУ для этого состава пока нет. ", "Nutrition for these options is unavailable. ", "暂无此组合的营养信息。") : ""}${missingNutrition(item)}</p>`}
       <div class="label">${t("Аллергены", "Allergens")}</div>
       <div style="font-size:14px">${v.allergens?.length ? `<b>${t("Содержит:", "Contains:")}</b> ${al(v.allergens)}` : ""}
         ${v.mayContain?.length ? `<div><b>${t("Может содержать:", "May contain:")}</b> ${al(v.mayContain)}</div>` : ""}
@@ -1292,6 +1326,7 @@ function renderAccount() {
       <button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button></div></div>`;
   if (!phone) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1><div style="margin-top:16px">${accountForm()}</div>${renderDessertPush()}</div>`;
   return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
+    ${avatar?.row() || ""}
     <div class="table" style="margin-top:16px"><div><span>${t("Телефон", "Phone")}</span><b>${esc(phoneText(phone))}</b></div>
       <div><span>${t("Имя", "Name")}</span><b>${esc(S.session.name)}</b></div></div>
     <button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button>
@@ -1962,6 +1997,7 @@ document.addEventListener("click", async (e) => {
     if (d.tab === "order") { S.viewing = false; S.pay = null; }
     S.tab = d.tab; S.item = null; S.extras = null; S.promoPostId = null; render(); window.scrollTo(0, 0);
     if (d.tab === "account") {
+      void avatar?.load();
       if (!S.dessertPush.registration) void prepareDessertPush();
       if (S.session && !S.role && !guestPhone()) void checkStaffRole();
       void refreshMyOrders().then(() => { if (S.tab === "account") render(); });
@@ -2138,6 +2174,7 @@ document.addEventListener("click", async (e) => {
         const session = parseSession(data);
         if (!session.access || !session.refresh || !session.id) throw Object.assign(new Error(), { text: "signup_disabled" });
         saveSession(session);
+        if (S.tab === "account") void avatar?.load();
         if (!c.name) { c.name = S.session.name; store.set("name", c.name); }
         render();
         if (mode === "signin") void checkStaffRole(true);
@@ -2158,6 +2195,7 @@ document.addEventListener("click", async (e) => {
       }
       a.busy = false; render(); break;
     }
+    case "avatar": avatar?.pick(); break;
     case "signout": saveSession(null); render(); break;
     case "place": {
       if (c.busy || !guestPhone() || S.paused) break;
@@ -2258,6 +2296,7 @@ document.addEventListener("click", async (e) => {
     const rotated = Boolean(session && session.id === S.session?.id);
     saveSession(session, { rotated, persist: false });
     if (rotated) return;
+    if (S.tab === "account") void avatar?.load();
     render();
     if (S.session && !guestPhone()) void checkStaffRole();
     void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
@@ -2280,7 +2319,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json?v=2.0.16").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.17").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();

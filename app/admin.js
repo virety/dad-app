@@ -21,6 +21,8 @@ const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "r
 const CASSEROLE = "c1794787945", MOCHI_CHEESE = "c1795649043";
 const RICH_JUICE = "rich-juice";
 const isMochi = id => id === "mochi" || id === MOCHI_CHEESE;
+const hasFlavorNutrition = id => isMochi(id) || id === RICH_JUICE;
+const flavorNameLimit = id => id === RICH_JUICE ? 40 : 60;
 const cakeSizesAllowed = (section, category, id) => section === "desserts" && CAKE_CATEGORIES.has(category) && !CAKE_EXCLUSIONS.has(id);
 const cakeSizeText = (amount) => `диаметр ${amount} см`;
 const emptyPastryHistory = () => ({ query: "", from: "", to: "", rows: [], more: false, loaded: false, loading: false, request: 0 });
@@ -120,7 +122,7 @@ async function loadAll() {
   const generation = sessionManager.generation;
   const read = (path) => boundedRequest(signal => api(path, { signal }));
   void photoIndex.refresh();
-  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.16", { signal }).then(r => r.json())).then(menu => {
+  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.17", { signal }).then(r => r.json())).then(menu => {
     S.bundled = menu;
     renderCatalogWhenIdle();
   });
@@ -386,50 +388,75 @@ function withNutrition(variant, nutrition) {
     ? nutritionFields.every(([key]) => variant.nutrition?.[key] === nutrition[key])
     : variant.nutrition == null;
   const next = { ...variant };
+  if (same) return next;
   delete next.nutrition;
-  if (!same) delete next.per100;
+  delete next.per100;
   if (nutrition) next.nutrition = nutrition;
   return next;
 }
-function renderNewItemPhotos(edit) {
+function renderItemPhotos(edit) {
   const disabled = edit.busy ? "disabled" : "";
-  const separate = edit.newsMode === "separate";
-  return `<h2>Фото товара</h2><label class="btn line">Выбрать фото<input type="file" accept="image/*" hidden id="e-newphoto" ${disabled}></label>
-    ${edit.newPhoto ? `<span class="small"> ${esc(edit.newPhoto.name)}</span>
-      <fieldset class="card" style="margin-top:12px"><legend>Какое фото показать в новинках?</legend>
-        <p class="note">Фото появится в ленте и в уведомлении о новом десерте.</p>
-        <label class="row"><input type="radio" name="news-photo" value="product" data-news-mode ${separate ? "" : "checked"} ${disabled}>Фото товара</label>
-        <label class="row"><input type="radio" name="news-photo" value="separate" data-news-mode ${separate ? "checked" : ""} ${disabled}>Отдельное фото</label>
-        ${separate ? `<label class="btn line sm" style="margin-top:8px">Выбрать фото для новинки<input type="file" accept="image/*" hidden id="e-newsphoto" ${disabled}></label>
-          ${edit.newsPhoto ? `<span class="small"> ${esc(edit.newsPhoto.name)}</span>` : ""}` : ""}
-      </fieldset>` : ""}`;
+  const coverId = edit.id + ":news";
+  const separate = edit.newsMode ? edit.newsMode === "separate" : !!S.photos[coverId];
+  const product = edit.isNew
+    ? `<h2>Фото товара</h2><label class="btn line">Выбрать фото<input type="file" accept="image/*" hidden id="e-newphoto" ${disabled}></label>
+      ${edit.newPhoto ? `<span class="small photo-filename">${esc(edit.newPhoto.name)}</span>` : ""}`
+    : `<div style="margin:14px 0">${productPhoto(edit.id, true)}
+      <label class="btn line sm" style="margin-top:8px">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(edit.id)}" ${disabled}></label></div>`;
+  if (edit.row?.bundled) return product;
+  const preview = separate ? edit.newsPhoto : edit.newPhoto;
+  const key = separate ? coverId : edit.id;
+  return product + `<fieldset class="card news-photo-options"><legend><b>Фото в ленте «Новинки»</b></legend>
+    <div class="row">
+      <label><input type="radio" name="news-photo" value="product" data-news-mode ${separate ? "" : "checked"} ${disabled}> Фото товара</label>
+      <label><input type="radio" name="news-photo" value="separate" data-news-mode ${separate ? "checked" : ""} ${disabled}> Отдельное фото</label>
+    </div>
+    ${preview ? '<div class="photo-big product-photo"><img id="news-preview" alt="Фото для ленты"></div>'
+      : S.photos[key] ? productPhoto(key, true) : ""}
+    ${separate ? `<label class="btn line sm" style="margin-top:10px">Выбрать фото для новинки<input type="file" accept="image/*" hidden id="e-newsphoto" ${disabled}></label>
+      ${edit.newsPhoto ? `<span class="small photo-filename">${esc(edit.newsPhoto.name)}</span>` : ""}` : ""}
+    <p class="note">Нажмите «Сохранить», чтобы обновить фото в ленте. В карточке останется фото товара.${separate && edit.section === "desserts"
+      ? " Обложка также появится в уведомлении о новом десерте. Для отправки нужно загрузить и фото товара." : ""}</p>
+  </fieldset>`;
 }
-function renderMochiFlavors(item, value, busy) {
-  return `<h2>Вкусы моти</h2>
-    <p class="note">Укажите КБЖУ за 1 шт. и нажмите «Сохранить». Если данных нет, оставьте все четыре поля пустыми. Без отдельной цены действует цена позиции.</p>
-    ${item.flavors.map(f => {
+function renderFlavors(item, value, busy) {
+  const flavors = item.flavors || [], mochi = isMochi(item.id), juice = item.id === RICH_JUICE;
+  const title = mochi ? "Вкусы моти" : juice ? "Вкусы сока" : flavors.some(f => f.group) ? "Сорта" : "Вкусы";
+  const help = mochi ? "Укажите КБЖУ за 1 шт. Если данных нет, оставьте все четыре поля пустыми."
+    : juice ? "Укажите КБЖУ за порцию каждого вкуса. Общие КБЖУ действуют, пока ни у одного вкуса нет своих значений." : "";
+  const sizes = amounts(item);
+  return `<h2>${title}</h2>
+    <p class="note">${help} Без отдельной цены действует цена позиции. После правок нажмите «Сохранить».</p>
+    ${flavors.map(f => {
       const photo = item.id + ":" + f.id;
-      return `<div class="mochi-flavor">
+      const nameField = (lang, label) => {
+        const id = `e-fname-${f.id}-${lang}`;
+        return `<label class="f">${label}<input class="field" maxlength="${flavorNameLimit(item.id)}" aria-label="${esc(f.name.ru)} · ${label}"
+          id="${esc(id)}" value="${value(id, f.name[lang])}" ${lang === "ru" ? "required" : ""}></label>`;
+      };
+      return `<div class="menu-flavor">
         <div class="row">${productPhoto(photo)}
-          <div style="flex:1;overflow-wrap:anywhere"><b>${esc(f.name.ru)}</b><br>
-            <label class="link small" style="cursor:pointer">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(photo)}"></label></div>
-          <button class="link small warn" data-act="remove-flavor" data-id="${esc(f.id)}" ${busy ? "disabled" : ""}>Убрать вкус</button>
+          <label class="link small">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(photo)}" ${busy ? "disabled" : ""}></label>
+          ${f.group ? `<span class="small muted">${esc(f.group.ru)}</span>` : ""}
+          ${mochi || juice ? `<button class="link small warn" data-act="remove-flavor" data-id="${esc(f.id)}" ${busy ? "disabled" : ""}>Убрать вкус</button>` : ""}
         </div>
+        ${nameField("ru", "Название · русский *")}
+        <div class="grid2">${nameField("en", "English")}${nameField("zh", "中文")}</div>
         <div class="flavor-fields">
-          ${amounts(item).map(a => {
+          ${sizes.map(a => {
             const id = `e-fp-${f.id}-${a}`;
-            return `<label class="f">Цена, ₽${amounts(item).length > 1 ? " · " + esc(amountText(item, a)) : ""}
+            return `<label class="f">Цена, ₽${sizes.length > 1 ? " · " + esc(amountText(item, a)) : ""}
               <input class="field" type="number" min="0" id="${esc(id)}" value="${value(id, S.prices[photo]?.[a])}"></label>`;
           }).join("")}
-          ${nutritionFields.map(([key, label]) => {
+          ${hasFlavorNutrition(item.id) ? nutritionFields.map(([key, label]) => {
             const id = `e-fn-${f.id}-${key}`;
             return `<label class="f">${label}<input class="field" inputmode="decimal" aria-label="${esc(f.name.ru)} · ${label}" id="${esc(id)}" value="${value(id, f.nutrition?.[key])}"></label>`;
-          }).join("")}
+          }).join("") : ""}
         </div>
       </div>`;
     }).join("")}
-    ${item.flavors.length ? "" : '<p class="note">Моти недоступны для заказа, пока нет вкусов.</p>'}
-    <p class="note">Чтобы вернуть убранный вкус с его фото, ценой и КБЖУ, добавьте его под прежним названием.</p>`;
+    ${flavors.length ? "" : `<p class="note">${mochi ? "Моти недоступны" : "Сок недоступен"} для заказа, пока нет вкусов.</p>`}
+    ${mochi ? '<p class="note">Чтобы вернуть убранный вкус с его фото, ценой и КБЖУ, добавьте его под прежним названием.</p>' : ""}`;
 }
 function renderEditor() {
   const e = S.edit, it = e.row?.item, typed = e.typed || {};
@@ -438,17 +465,16 @@ function renderEditor() {
   const hasPreorders = cakeSizesAllowed(e.section, e.category, it?.id) && e.unit === "cut" && e.portions.includes(1);
   const flavors = it?.flavors || [];
   const juice = it?.id === RICH_JUICE, mochi = isMochi(it?.id);
-  const flavorLimit = juice ? 40 : 60;
+  const flavorLimit = flavorNameLimit(it?.id);
   const units = e.section === "desserts" ? [["pc", "штучно / целиком"], ["cut", "порциями"]] : [["g", "граммы"], ["ml", "мл"], ["pc", "штука"]];
   // One price per portion of a cake, per size of a drink, or one for a single serving ("one").
   const priceFields = e.simple && e.unit !== "cut" ? [["one", "Цена", it && !isCut(it) ? priceOf(it, it.variants[0].amount) : ""]]
     : (e.simple ? CUTS.filter(a => e.portions.includes(a)) : amounts(it)).map(a => [a, e.simple ? cutText(a) : amountText(it, a), it ? priceOf(it, a) : ""]);
   const single = it && !isCut(it) && it.variants.length === 1 ? it.variants[0] : null;
   const n = single?.nutrition;
-  return `<div class="panel"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${e.isNew ? "Новая позиция" : "Редактирование"}</h2>
+  return `<div class="panel"><div class="row editor-heading"><h2>${e.isNew ? "Новая позиция" : "Редактирование"}</h2>
       <button class="link" data-act="close-edit">Закрыть</button></div>
-    ${e.isNew ? "" : `<div style="margin:14px 0">${productPhoto(it.id, true)}
-      <label class="btn line sm" style="margin-top:8px">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(it.id)}"></label></div>`}
+    ${e.isNew ? "" : renderItemPhotos(e)}
     <div class="grid2"><div><label class="f">Раздел</label><select class="field" id="e-section">${secs.map(s => `<option value="${s.id}" ${s.id === e.section ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></div>
       <div><label class="f">Категория</label><select class="field" id="e-category"><option value="">—</option>${cats.map(c => `<option value="${c.id}" ${c.id === e.category ? "selected" : ""}>${esc(c.title)}</option>`).join("")}</select></div></div>
     <label class="f">Название · русский *</label><input class="field" id="e-name-ru" value="${v("e-name-ru", it?.name.ru)}">
@@ -479,17 +505,12 @@ function renderEditor() {
       <input class="field" type="number" min="0" id="e-alt-${a}" placeholder="как на обычном" value="${v("e-alt-" + a, S.prices[it.id + ":alt"]?.[a])}"></div>`).join("")}</div>
       <p class="note">Полная цена напитка на безлактозном, банановом, кокосовом или миндальном молоке. Пусто — как на обычном.</p>` : ""}
     <p class="note">Пусто — без цены: такую позицию гость закажет только на кассе.</p>
-    ${mochi ? renderMochiFlavors(it, v, e.busy) : flavors.length ? `<h2>${flavors.some(f => f.group) ? "Сорта" : "Вкусы"} с отдельной ценой и фото</h2><p class="note">Пустая цена для вкуса берётся из позиции.</p>
-      <table>${flavors.map(f => `<tr><td>${productPhoto(it.id + ":" + f.id)}</td><td>${esc(f.name.ru)}${f.group ? `<div class="small muted">${esc(f.group.ru)}</div>` : ""}</td>
-        ${amounts(it).map(a => `<td><input class="field" type="number" min="0" id="e-fp-${esc(f.id)}-${a}" placeholder="${amounts(it).length > 1 ? esc(amountText(it, a)) : ""}" value="${v(`e-fp-${f.id}-${a}`, S.prices[it.id + ":" + f.id]?.[a])}" style="width:96px"></td>`).join("")}
-        <td><label class="link small" style="cursor:pointer">Загрузить фото<input type="file" accept="image/*" hidden data-photo="${esc(it.id + ":" + f.id)}"></label>
-          ${juice ? `<button class="link small warn" data-act="remove-flavor" data-id="${esc(f.id)}" ${e.busy ? "disabled" : ""}>Убрать вкус</button>` : ""}</td></tr>`).join("")}</table>` : ""}
-    ${juice && !flavors.length ? '<p class="note">Сок недоступен для заказа, пока нет вкусов.</p>' : ""}
+    ${mochi || juice || flavors.length ? renderFlavors(it, v, e.busy) : ""}
     ${mochi || juice ? `<div class="grid2"><div><label class="f" for="e-flavor-ru">Новый вкус</label><input class="field" id="e-flavor-ru" maxlength="${flavorLimit}" value="${v("e-flavor-ru")}"></div>
       <div><label class="f" for="e-flavor-en">Название на английском</label><input class="field" id="e-flavor-en" maxlength="${flavorLimit}" value="${v("e-flavor-en")}"></div></div>
       <label class="f" for="e-flavor-zh">Название на китайском</label><input class="field" id="e-flavor-zh" maxlength="${flavorLimit}" value="${v("e-flavor-zh")}">
       <button class="btn line sm" style="margin-top:8px" data-act="add-flavor" ${e.busy ? "disabled" : ""}>+ Добавить вкус</button>` : ""}
-    ${e.isNew ? renderNewItemPhotos(e) : ""}
+    ${e.isNew ? renderItemPhotos(e) : ""}
     ${e.error ? `<div class="error" role="alert">${esc(e.error)}</div>` : ""}
     <div class="row" style="margin-top:18px;flex-wrap:wrap"><button class="btn" data-act="save-item" ${e.busy ? "disabled" : ""}>${e.busy ? "…" : e.isNew ? "Добавить в меню" : "Сохранить"}</button>
       ${!e.isNew && it.hidden ? `<button class="btn line" data-act="unhide">Вернуть в меню</button>` : ""}
@@ -500,7 +521,54 @@ function renderEditor() {
     ${e.isNew ? `<p class="note">Сначала позиция будет в «Новинках» 14 дней, потом переедет в выбранную категорию.</p>` : ""}</div>`;
 }
 const loc = (ru, en, zh) => { ru = ru.trim(); return ru ? { ru, en: en.trim() || ru, ...(zh.trim() ? { zh: zh.trim() } : {}) } : null; };
-async function saveMochiEdit(row, changeFlavors) {
+const sameFlavorName = (a, b) => a?.trim().toLowerCase() === b.trim().toLowerCase();
+
+function flavorEdits(item, fields) {
+  const changes = new Map();
+  for (const f of item?.flavors || []) {
+    const prefix = `e-fname-${f.id}-`;
+    const name = loc(fields[prefix + "ru"], fields[prefix + "en"], fields[prefix + "zh"]);
+    if (!name) throw new Error("Введите название вкуса «" + f.name.ru + "».");
+    const names = {};
+    for (const lang of ["ru", "en", "zh"]) {
+      if (name[lang] !== f.name[lang]) names[lang] = name[lang];
+    }
+    const change = {};
+    if (Object.keys(names).length) change.names = names;
+    if (hasFlavorNutrition(item.id)) {
+      let nutrition;
+      try { nutrition = readNutrition(fields, `e-fn-${f.id}-`); }
+      catch (error) { throw new Error("«" + name.ru + "». " + error.message); }
+      if (nutritionFields.some(([key]) => f.nutrition?.[key] !== nutrition?.[key])) change.nutrition = nutrition;
+    }
+    if (Object.keys(change).length) changes.set(f.id, change);
+  }
+  if (!changes.size) return null;
+
+  // Match by ID, never by name or position. Merge edits onto the latest list, including archived flavors.
+  return flavors => {
+    for (const id of changes.keys()) if (!flavors.some(f => f.id === id && !f.hidden)) {
+      throw new Error("Список вкусов изменился. Откройте позицию заново.");
+    }
+    const updated = flavors.map(f => {
+      const change = changes.get(f.id);
+      if (!change) return f;
+      const next = "nutrition" in change ? withNutrition(f, change.nutrition) : { ...f };
+      if (change.names) {
+        next.name = { ...f.name, ...change.names };
+        if (!next.name.zh) delete next.name.zh;
+      }
+      return next;
+    });
+    for (const [id, change] of changes) {
+      for (const [lang, name] of Object.entries(change.names || {})) {
+        if (name && updated.some(f => f.id !== id && sameFlavorName(f.name[lang], name))) throw new Error("flavor_exists");
+      }
+    }
+    return updated;
+  };
+}
+async function saveFlavorEdit(row, changeFlavors) {
   const editor = S.edit;
   if (!isAdmin() || editor?.id !== row.id) throw new Error("forbidden");
   const path = "/rest/v1/menu_items?id=eq." + enc(row.id);
@@ -541,23 +609,12 @@ async function saveMochiEdit(row, changeFlavors) {
   if (!saved?.length) throw new Error("Не удалось сохранить позицию. Откройте её заново.");
 }
 async function saveMenuEdit(row, changeFlavors) {
-  if (isMochi(row.id)) return saveMochiEdit(row, changeFlavors);
   const editor = S.edit;
-  if (row.id === RICH_JUICE) {
-    const [latest] = await boundedRequest(signal => api("/rest/v1/menu_items?id=eq.rich-juice&select=*", { signal }));
-    if (S.edit !== editor) throw new Error("Редактирование завершено.");
-    const current = latest?.item || editor.row.base;
-    if (changeFlavors) {
-      row = latest || { ...row, item: current };
-      row.item = { ...current, flavors: changeFlavors(current.flavors || []) };
-    } else {
-      row.item.flavors = current.flavors || [];
-    }
-  }
   // Older apps don't yet know these bundled categories.
   if (["assorted-drinks", "lemonades"].includes(editor.row?.baseCategory)) {
     row.created_at = "2026-01-01T00:00:00Z";
   }
+  if (editor.row?.item.flavors || hasFlavorNutrition(row.id)) return saveFlavorEdit(row, changeFlavors);
   await upsert("menu_items", [row]);
 }
 async function editFlavor(removeId = null) {
@@ -581,10 +638,9 @@ async function editFlavor(removeId = null) {
         : flavors.filter(f => f.id !== removeId);
       const zh = (e.typed["e-flavor-zh"] || "").trim();
       const name = loc(ru, en, zh);
-      const same = (a, b) => a?.trim().toLowerCase() === b.toLowerCase();
-      const existing = flavors.find(f => same(f.name.ru, ru));
+      const existing = flavors.find(f => sameFlavorName(f.name.ru, ru));
       if (existing && !(isMochi(e.id) && existing.hidden)) throw new Error("flavor_exists");
-      if (isMochi(e.id) && flavors.some(f => f !== existing && (same(f.name.en, name.en) || (zh && same(f.name.zh, zh))))) {
+      if (isMochi(e.id) && flavors.some(f => f !== existing && (sameFlavorName(f.name.en, name.en) || (zh && sameFlavorName(f.name.zh, zh))))) {
         throw new Error("flavor_exists");
       }
       if (existing) restored = true;
@@ -599,6 +655,17 @@ async function editFlavor(removeId = null) {
   } catch (error) { e.error = problem(error); }
   e.busy = false; render();
 }
+async function saveNewsPhoto(edit, itemId) {
+  const key = itemId + ":news";
+  if (edit.newsMode === "separate" && edit.newsPhoto && edit.newsUpload !== edit.newsPhoto) {
+    await uploadPhoto(key, edit.newsPhoto);
+    edit.newsUpload = edit.newsPhoto;
+  } else if (edit.newsMode === "product" && S.photos[key]) {
+    await authed(`/rest/v1/photos?item_id=eq.${enc(key)}`, { method: "DELETE" });
+    rememberPhoto(key, null);
+    edit.newsUpload = null;
+  }
+}
 async function saveItem() {
   if (!isAdmin() || !S.edit) return;
   keepEditor();
@@ -608,19 +675,13 @@ async function saveItem() {
   if (!name) { e.error = "Введите название."; return render(); }
   if (!e.category) { e.error = "Выберите категорию."; return render(); }
   if (e.busy) return;
-  if (e.newsMode === "separate" && !e.newsPhoto) {
+  if (e.newsMode === "separate" && !e.newsPhoto && !S.photos[e.id + ":news"]) {
     e.error = "Выберите фото для новинки.";
     return render();
   }
-  const flavorChanges = new Map();
-  let variants;
+  let variants, changeFlavors;
   try {
-    if (isMochi(it?.id)) for (const f of it.flavors) {
-      let nutrition;
-      try { nutrition = readNutrition(t, `e-fn-${f.id}-`); }
-      catch (error) { throw new Error("«" + f.name.ru + "». " + error.message); }
-      if (nutritionFields.some(([key]) => f.nutrition?.[key] !== nutrition?.[key])) flavorChanges.set(f.id, nutrition);
-    }
+    changeFlavors = flavorEdits(it, t);
     const old = it?.variants || [];
     if (!e.simple) {
       variants = old.map((variant, index) => withNutrition(variant, readNutrition(t, `e-v-${index}-`)));
@@ -649,8 +710,9 @@ async function saveItem() {
     description: loc(t["e-desc-ru"], t["e-desc-en"], t["e-desc-zh"]), ingredients: loc(t["e-ingr-ru"], t["e-ingr-en"], "") };
   for (const k of ["description", "ingredients"]) if (!item[k]) delete item[k];
   delete item.price;
-  if (isMochi(item.id)) {
-    if ("price" in it && t["e-price-one"] === String(priceOf(it, 1) ?? "")) item.price = it.price;
+  const hasFlavors = !!it?.flavors || hasFlavorNutrition(item.id);
+  if (hasFlavors) {
+    if ("price" in it && amounts(it).every(a => t[e.simple && e.unit !== "cut" ? "e-price-one" : "e-price-" + a] === String(priceOf(it, a) ?? ""))) item.price = it.price;
     if (e.unit === "pc" && !e.allergens.size) {
       if (!it.variants[0].allergens) delete variants[0].allergens;
       if (!it.variants[0].mayContain) delete variants[0].mayContain;
@@ -665,46 +727,36 @@ async function saveItem() {
   const setPrice = (id, a, raw) => { const p = parseInt(raw); if (raw !== undefined && raw !== "" && !isNaN(p)) priceRows.push({ item_id: id, amount: a, price: p }); else if (raw === "") drop.push([id, a]); };
   for (const a of amounts(item)) {
     const raw = e.simple && e.unit !== "cut" ? t["e-price-one"] : t["e-price-" + a];
-    if (isMochi(item.id) && raw === String(priceOf(it, a) ?? "")) continue;
+    if (hasFlavors && raw === String(priceOf(it, a) ?? "")) continue;
     setPrice(item.id, a, raw);
   }
   // The price on another milk, per size («cappuccino:alt»).
   for (const a of amounts(item)) {
     const raw = t["e-alt-" + a]; if (raw === undefined) continue;
+    if (hasFlavors && raw === String(S.prices[item.id + ":alt"]?.[a] ?? "")) continue;
     if (raw === "") { if (S.prices[item.id + ":alt"]?.[a] != null) drop.push([item.id + ":alt", a]); } else setPrice(item.id + ":alt", a, raw);
   }
   for (const f of item.flavors || []) for (const a of amounts(item)) {
     const raw = t[`e-fp-${f.id}-${a}`]; if (raw === undefined) continue;
-    if (isMochi(item.id) && raw === String(S.prices[item.id + ":" + f.id]?.[a] ?? "")) continue;
+    if (raw === String(S.prices[item.id + ":" + f.id]?.[a] ?? "")) continue;
     if (raw === "") { if (S.prices[item.id + ":" + f.id]?.[a] != null) drop.push([item.id + ":" + f.id, a]); } else setPrice(item.id + ":" + f.id, a, raw);
   }
   e.busy = true; e.error = null; render();
   try {
     const row = { id: item.id, section_id: e.section, category_id: e.category, item };
-    // Both photos must be ready before the separate cover makes a dessert eligible for a push.
-    if (e.isNew && e.newsMode === "separate" && e.newPhoto) {
-      if (e.newsUpload !== e.newsPhoto) {
-        await uploadPhoto(item.id + ":news", e.newsPhoto);
-        e.newsUpload = e.newsPhoto;
-      }
-      if (e.productUpload !== e.newPhoto) {
+    // The launch notification can be queued once the item and its product photo are both present.
+    if (e.isNew) {
+      await saveNewsPhoto(e, item.id);
+      if (e.newsMode === "separate" && e.newPhoto && e.productUpload !== e.newPhoto) {
         await uploadPhoto(item.id, e.newPhoto);
         e.productUpload = e.newPhoto;
       }
-    } else if (e.isNew && e.newsUpload) {
-      await authed(`/rest/v1/photos?item_id=eq.${enc(item.id + ":news")}`, { method: "DELETE" });
-      rememberPhoto(item.id + ":news", null);
-      e.newsUpload = null;
     }
     if (e.isNew && !e.id) {
       await authed("/rest/v1/menu_items", { method: "POST", body: [row], prefer: "return=minimal" });
       e.id = item.id;
-    } else await saveMenuEdit(row, flavorChanges.size ? flavors => {
-      for (const id of flavorChanges.keys()) if (!flavors.some(f => f.id === id && !f.hidden)) {
-        throw new Error("Список вкусов изменился. Откройте позицию заново.");
-      }
-      return flavors.map(f => flavorChanges.has(f.id) ? withNutrition(f, flavorChanges.get(f.id)) : f);
-    } : null);
+    } else await saveMenuEdit(row, changeFlavors);
+    if (!e.isNew) await saveNewsPhoto(e, item.id);
     if (priceRows.length) await upsert("prices", priceRows);
     for (const [id, a] of drop) if (S.prices[id]?.[a] != null || id === item.id) await authed(`/rest/v1/prices?item_id=eq.${enc(id)}&amount=eq.${a}`, { method: "DELETE" });
     if (e.isNew && e.newPhoto) {
@@ -1728,6 +1780,16 @@ function downloadCsv() {
 // ── Events ──────────────────────────────────────────────────────────────────
 function afterRender() {
   if (S.edit && document.getElementById("e-name-ru")) {
+    const preview = document.getElementById("news-preview");
+    if (preview) {
+      const file = S.edit.newsMode === "separate" ? S.edit.newsPhoto : S.edit.newPhoto;
+      const url = URL.createObjectURL(file);
+      preview.onload = preview.onerror = () => {
+        if (preview.naturalWidth) preview.setAttribute("data-loaded", "");
+        URL.revokeObjectURL(url);
+      };
+      preview.src = url;
+    }
     autoTranslate("e-name-ru", [["e-name-en", "en"], ["e-name-zh", "zh-CN"]]);
     autoTranslate("e-desc-ru", [["e-desc-en", "en"], ["e-desc-zh", "zh-CN"]]);
     autoTranslate("e-ingr-ru", [["e-ingr-en", "en"]]);
@@ -1835,16 +1897,17 @@ document.addEventListener("change", async (ev) => {
     return render();
   }
   const d = ev.target.dataset;
-  if (d.newsMode !== undefined && S.edit?.isNew && !S.edit.busy) {
+  if (d.newsMode !== undefined && S.edit && !S.edit.busy) {
     keepEditor();
     S.edit.newsMode = ev.target.value;
     return render();
   }
-  if (["e-newphoto", "e-newsphoto"].includes(ev.target.id) && S.edit?.isNew) {
+  if (["e-newphoto", "e-newsphoto"].includes(ev.target.id) && S.edit && !S.edit.busy) {
     const edit = S.edit, news = ev.target.id === "e-newsphoto";
     const file = await photoFileForUpload(ev.target, news ? "wide" : "original");
     if (!file || !isAdmin() || S.edit !== edit || edit.busy) return;
     keepEditor();
+    if (news) edit.newsMode = "separate";
     edit[news ? "newsPhoto" : "newPhoto"] = file;
     return render();
   }
@@ -1854,12 +1917,18 @@ document.addEventListener("change", async (ev) => {
   if (ev.target.id === "e-category") { keepEditor(); S.edit.category = ev.target.value; render(); }
   if (d.newbadge) {
     // In «Новинки» = added less than 14 days ago; taking it out dates it back, putting it in dates it today.
+    const edit = S.edit, checked = ev.target.checked;
+    const created_at = checked ? new Date().toISOString() : "2020-01-01T00:00:00Z";
+    ev.target.disabled = true;
     try {
-      await authed(`/rest/v1/menu_items?id=eq.${enc(d.newbadge)}`, { method: "PATCH", prefer: "return=minimal",
-        body: { created_at: ev.target.checked ? new Date().toISOString() : "2020-01-01T00:00:00Z" } });
-      keepEditor(); await loadAll(); startEdit(d.newbadge); toast(ev.target.checked ? "Позиция в «Новинках»" : "Убрано из «Новинок»");
+      await authed(`/rest/v1/menu_items?id=eq.${enc(d.newbadge)}`, { method: "PATCH", prefer: "return=minimal", body: { created_at } });
+      const row = S.custom.find(r => r.id === d.newbadge);
+      if (row) row.created_at = created_at;
+      edit.row.created = created_at;
+      toast(checked ? "Позиция в «Новинках»" : "Убрано из «Новинок»");
     } catch (e) { toast(problem(e)); }
-    return render();
+    if (S.edit === edit) { keepEditor(); render(); }
+    return;
   }
   if (d.dayoff !== undefined) { for (const k of ["open", "close"]) document.getElementById(`h-${k}-${d.dayoff}`).disabled = ev.target.checked; }
   if (d.photo) {
@@ -1867,8 +1936,8 @@ document.addEventListener("change", async (ev) => {
     const file = await photoFileForUpload(ev.target);
     if (!file || !isAdmin() || !edit || S.edit !== edit || edit.busy) return;
     keepEditor(); toast("Загружаем фото…");
-    try { await uploadPhoto(d.photo, file); await loadAll(); toast("Фото обновлено"); } catch (e) { toast(problem(e)); }
-    render();
+    try { await uploadPhoto(d.photo, file); toast("Фото обновлено"); } catch (e) { toast(problem(e)); }
+    if (S.edit === edit) { keepEditor(); render(); }
   }
 });
 document.addEventListener("click", async (ev) => {

@@ -100,7 +100,19 @@
     padding: 22px 26px 40px; box-shadow: -12px 0 40px rgba(40,54,154,.18); animation: slide .18s ease-out; }
   @keyframes slide { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
   .panel h2:first-child { margin-top: 0; }
-  .mochi-flavor { border-bottom: 1px solid var(--hair); padding: 12px 0; }
+  .editor-heading { justify-content: space-between; flex-wrap: wrap; }
+  .editor-heading h2 { white-space: nowrap; margin: 0; }
+  .editor-heading button { margin-left: auto; }
+  .panel .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .panel .grid2 > * { min-width: 0; }
+  .news-photo-options { min-width: 0; margin: 14px 0; }
+  .news-photo-options .row { flex-wrap: wrap; }
+  .news-photo-options .photo-big { max-width: 320px; height: auto; aspect-ratio: 16 / 9; margin-top: 10px; }
+  .photo-filename { overflow-wrap: anywhere; }
+  .menu-flavor { border-bottom: 1px solid var(--hair); padding: 12px 0; }
+  .menu-flavor .row { flex-wrap: wrap; }
+  .menu-flavor .warn { margin-left: auto; }
+  .menu-flavor label.link { cursor: pointer; }
   .flavor-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 0 8px; }
   .flavor-fields .field { margin-top: 4px; padding-inline: 7px; }
   .card { border: 1.5px solid var(--rule); border-radius: 14px; padding: 14px 16px; }
@@ -133,6 +145,12 @@
 
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } nav { position: static; height: auto; flex-direction: row; flex-wrap: wrap; } nav .who { display: none; } main { padding: 20px 16px; } .grid3 { grid-template-columns: 1fr 1fr; } }
   @media (max-width: 760px) { nav .who.pastry { display: block; flex-basis: 100%; } }
+  @media (max-width: 420px) {
+    .panel { padding-inline: 16px; }
+    .editor-heading h2 { font-size: 15px; }
+    .panel .grid3 { gap: 6px; }
+    .panel .grid3 input { padding-inline: 6px; min-width: 0; }
+  }
   @page pastry-act { size: A4 portrait; margin: 15mm; }
   @media print {
     .pastry-act-toolbar { display: none; }
@@ -163,7 +181,7 @@
   </div>
 </dialog>
 <div id="root"></div>
-<script src="./common.js?v=2.0.16"></script>
-<script src="./admin.js?v=2.0.16"></script>
+<script src="./common.js?v=2.0.17"></script>
+<script src="./admin.js?v=2.0.17"></script>
 </body>
 </html>

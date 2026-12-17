@@ -274,6 +274,7 @@
   document.addEventListener("visibilitychange", () => { if (!document.hidden) syncPhotos(); });
 
   window.DADWeb = Object.freeze({
+    avatarUrl: path => SUPABASE_URL + "/storage/v1/object/public/avatars/" + path.split("/").map(encodeURIComponent).join("/"),
     createPhotoIndex, photoImage, syncPhotos,
     GUEST_DOMAIN, PHOTO_BUCKET, store, esc, productText, request, boundedRequest, parseSession, authUnavailable,
     createSessionManager, ownerPhotoUrl, isStaffRole: (role) => STAFF_ROLES.has(role),
