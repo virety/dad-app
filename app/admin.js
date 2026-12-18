@@ -20,9 +20,11 @@ const CAKE_CATEGORIES = new Set(["custards", "cream-cheese"]);
 const CAKE_EXCLUSIONS = new Set(["butter-cookie", "dubai-cheese", "snickers", "raspberry-pistachio"]);
 const CASSEROLE = "c1794787945", MOCHI_CHEESE = "c1795649043";
 const RICH_JUICE = "rich-juice";
-const isMochi = id => id === "mochi" || id === MOCHI_CHEESE;
-const hasFlavorNutrition = id => isMochi(id) || id === RICH_JUICE;
-const flavorNameLimit = id => id === RICH_JUICE ? 40 : 60;
+// Copies have independent prices, photos and stock but keep the original product's options.
+const productKind = item => item?.catalogSourceId || item?.id;
+const isMochi = item => ["mochi", MOCHI_CHEESE].includes(productKind(item));
+const hasFlavorNutrition = item => isMochi(item) || productKind(item) === RICH_JUICE;
+const flavorNameLimit = item => productKind(item) === RICH_JUICE ? 40 : 60;
 const cakeSizesAllowed = (section, category, id) => section === "desserts" && CAKE_CATEGORIES.has(category) && !CAKE_EXCLUSIONS.has(id);
 const cakeSizeText = (amount) => `диаметр ${amount} см`;
 const emptyPastryHistory = () => ({ query: "", from: "", to: "", rows: [], more: false, loaded: false, loading: false, request: 0 });
@@ -30,6 +32,7 @@ const emptyPastryHistory = () => ({ query: "", from: "", to: "", rows: [], more:
 const S = {
   session: store.get("session", null), role: null, roleState: null, tab: store.get("adminTab", "menu"),
   bundled: null, custom: [], prices: {}, photos: store.get("photos", {}), stop: new Set(), stock: {}, addons: [], promos: [], hours: null, paused: false,
+  structure: null, folders: {},
   query: "", edit: null, addon: null, promo: null, audience: null, stats: null, statsFrom: null, statsTo: null,
   promoPosts: [], promoPostsError: "", promoPost: null,
   intake: { data: null, error: null, busy: false, key: "", portion: 1, fields: {} },
@@ -122,7 +125,7 @@ async function loadAll() {
   const generation = sessionManager.generation;
   const read = (path) => boundedRequest(signal => api(path, { signal }));
   void photoIndex.refresh();
-  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.17", { signal }).then(r => r.json())).then(menu => {
+  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.18", { signal }).then(r => r.json())).then(menu => {
     S.bundled = menu;
     renderCatalogWhenIdle();
   });
@@ -134,7 +137,7 @@ async function loadAll() {
     read("/rest/v1/stock?select=item_id,cut,left_units").catch(() => []),
     read("/rest/v1/addons?select=*&order=kind.asc,name.asc").catch(() => []),
     read("/rest/v1/promos?select=*&order=created_at.asc").catch(() => []),
-    read("/rest/v1/settings?select=key,value&key=in.(orders_paused,hours,milk_extra)"),
+    read("/rest/v1/settings?select=key,value&key=in.(orders_paused,hours,milk_extra,menu_structure)"),
     isAdmin() ? boundedRequest(signal => authed("/rest/v1/promo_posts?select=*&order=created_at.desc", { signal })).catch(() => null) : null,
   ]);
   if (generation !== sessionManager.generation) return;
@@ -148,6 +151,16 @@ async function loadAll() {
     if (promoPosts) S.promoPosts = promoPosts;
   }
   const v = Object.fromEntries(settings.map(r => [r.key, r.value]));
+  S.structure = v.menu_structure ?? {
+    version: 1, revision: 0,
+    sections: S.bundled.sections.map(({ id, title, categories }) => ({
+      id, title, hidden: false, categories: categories.map(({ id, title }) => ({ id, title, hidden: false })),
+    })),
+  };
+  if (S.folders.copy) {
+    const source = catalog().find(r => r.item.id === S.folders.copy);
+    if (!source || !sections().some(s => s.id === source.section && s.categories.some(c => c.id === source.category))) S.folders.copy = null;
+  }
   S.paused = v.orders_paused === true;
   S.hours = Array.isArray(v.hours) && v.hours.length === 7 ? v.hours : null;
   S.milkExtra = v.milk_extra && typeof v.milk_extra === "object" ? v.milk_extra : {};
@@ -156,7 +169,7 @@ async function loadAll() {
 }
 
 function renderCatalogWhenIdle() {
-  if (!S.role || S.tab !== "menu" || S.edit) return;
+  if (!S.role || !["menu", "sections"].includes(S.tab) || S.edit || document.querySelector(".folder-dialog[open]")) return;
   const active = document.activeElement;
   if (active?.id !== "q" && ["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName)) return;
   render();
@@ -191,14 +204,19 @@ function catalog() {
   }
   for (const c of S.custom) if (!bundledIds.has(c.id)) rows.push({ item: c.item, section: c.section_id, category: c.category_id, bundled: false, edited: false, created: c.created_at });
   // The raw data in S.custom retains archived flavors for restoring an existing photo and price.
-  for (const row of rows) if (isMochi(row.item.id)) {
+  for (const row of rows) if (isMochi(row.item)) {
     row.item = { ...row.item, flavors: (row.item.flavors || []).filter(f => !f.hidden) };
   }
   return rows;
 }
 const isFresh = (row) => row.created && Date.now() - Date.parse(row.created) < 14 * 864e5;
-const sections = () => S.bundled.sections.map(s => ({ id: s.id, title: s.title.ru, categories: s.categories.map(c => ({ id: c.id, title: c.title.ru })) }));
-const categoryTitle = (sid, cid) => sections().find(s => s.id === sid)?.categories.find(c => c.id === cid)?.title || cid;
+function sections() {
+  const all = S.structure?.sections ?? S.bundled.sections;
+  return all.filter(s => !s.hidden).map(s => ({
+    id: s.id, title: s.title.ru,
+    categories: s.categories.filter(c => !c.hidden).map(c => ({ id: c.id, title: c.title.ru })),
+  }));
+}
 function productPhoto(id, large = false) {
   const image = photoImage([S.photos[id]], large ? "full" : "small");
   return `<div class="${large ? "photo-big" : "thumb"} product-photo">${image}<span aria-hidden="true">DAD</span></div>`;
@@ -207,13 +225,13 @@ const amounts = (item) => [...new Set(item.variants.map(v => v.amount))];
 const priceOf = (item, amount, flavor) => (flavor && S.prices[item.id + ":" + flavor]?.[amount])
   ?? S.prices[item.id]?.[amount] ?? item.variants.find(v => v.amount === amount)?.price ?? item.price ?? null;
 const isCut = (item) => item.variants.some(v => v.unit === "cut");
-const cakeSizes = (row) => cakeSizesAllowed(row.section, row.category, row.item.id)
+const cakeSizes = (row) => cakeSizesAllowed(row.section, row.category, productKind(row.item))
   && row.item.variants.some(variant => variant.unit === "cut" && variant.amount === 1) ? CAKE_DIAMETERS : [];
 const amountText = (item, a) => { const v = item.variants.find(v => v.amount === a); return v.unit === "cut" ? cutText(a) : v.unit === "pc" ? "шт" : a + " " + unitText(v.unit); };
 
 // ── Shell ───────────────────────────────────────────────────────────────────
 const TABS = [
-  ["menu", "Меню и цены", true], ["stock", "Остатки и стоп-лист", false], ["intake", "Передачи кондитеров", true], ["promos", "Акции и рассылка", true],
+  ["menu", "Меню и цены", true], ["sections", "Разделы", "owner"], ["stock", "Остатки и стоп-лист", false], ["intake", "Передачи кондитеров", true], ["promos", "Акции и рассылка", true],
   ["addons", "Добавки", true], ["hours", "Часы работы", true], ["stats", "Статистика", "owner"],
 ];
 function render() {
@@ -230,7 +248,7 @@ function render() {
   const tabs = TABS.filter(([id, , need]) => isPastry() ? id === "intake"
     : need === false || (need === true && isAdmin()) || (need === "owner" && S.role === "admin"));
   if (!tabs.some(t => t[0] === S.tab)) S.tab = tabs[0][0];
-  const content = { menu: renderMenu, stock: renderStock, intake: renderPastryIntake, promos: renderPromos, addons: renderAddons, hours: renderHours, stats: renderStats }[S.tab];
+  const content = { menu: renderMenu, sections: renderSections, stock: renderStock, intake: renderPastryIntake, promos: renderPromos, addons: renderAddons, hours: renderHours, stats: renderStats }[S.tab];
   const body = S.catalogReady || (S.bundled && S.tab === "menu") || ["stats", "intake"].includes(S.tab) ? content()
     : S.catalogError ? '<p class="error">Каталог пока недоступен.</p><button class="btn line" data-act="catalog-retry">Повторить</button>'
     : '<p class="sub" role="status">Загружаем каталог…</p>';
@@ -305,6 +323,8 @@ async function openStaffWorkspace() {
 
 function clearWorkspace() {
   closePromoPost();
+  S.structure = null;
+  S.folders = {};
   S.promoPosts = [];
   S.edit = S.addon = S.promo = S.audience = S.stats = null;
   S.planned = S.recent = null;
@@ -318,12 +338,239 @@ function clearWorkspace() {
   S.writeoff = { day: "", report: null, busy: false, error: null };
 }
 
+// ── Owner's menu folders ────────────────────────────────────────────────────
+function folderLocation() {
+  const section = S.structure.sections.find(s => !s.hidden && s.id === S.folders.section);
+  const category = section?.categories.find(c => !c.hidden && c.id === S.folders.category);
+  return { section, category, children: section?.categories ?? S.structure.sections };
+}
+
+function renderSections() {
+  if (S.role !== "admin") return "";
+  const { section, category, children } = folderLocation();
+  const rows = catalog(), copied = rows.find(r => r.item.id === S.folders.copy);
+  const active = children.filter(f => !f.hidden), archived = children.filter(f => f.hidden);
+  const lastSection = !section && active.length === 1;
+  const plurals = new Intl.PluralRules("ru");
+  const quantity = (n, one, few, many) => n + " " + ({ one, few, many })[plurals.select(n)];
+  const heading = category?.title.ru || section?.title.ru || "Разделы";
+  const folderIcon = '<svg class="folder-icon" width="40" height="40" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 9h20" /></svg>';
+  const folderRow = folder => {
+    const id = esc(folder.id);
+    const count = rows.filter(r => section ? r.section === section.id && r.category === folder.id : r.section === folder.id).length;
+    const label = `<span class="folder-label"><b>${esc(folder.title.ru)}</b>
+      <span>${section ? "" : quantity(folder.categories.length, "категория", "категории", "категорий") + " · "}${quantity(count, "блюдо", "блюда", "блюд")}</span></span>`;
+    return `<li class="folder-row">${folder.hidden
+      ? `<div class="folder-main">${folderIcon}${label}</div><button class="btn line sm" data-folder="restore" data-id="${id}">Восстановить</button>`
+      : `<button class="folder-main" data-folder="open" data-id="${id}">${folderIcon}${label}<span aria-hidden="true">›</span></button>
+        <div class="folder-actions"><button data-folder="rename" data-id="${id}">Переименовать</button>
+          <button class="warn" data-folder="archive" data-id="${id}" ${lastSection ? "disabled" : ""}>Удалить</button></div>`}
+    </li>`;
+  };
+  const dishRow = ({ item }) => {
+    const id = esc(item.id);
+    return `<li class="folder-row">
+      <button class="folder-main" data-edit="${id}">${productPhoto(item.id)}
+        <span class="folder-label"><b>${esc(item.name.ru)}${item.catalogSourceId ? '<span class="tag">копия</span>' : ""}${item.hidden ? '<span class="tag w">скрыто</span>' : ""}${S.stop.has(item.id) ? '<span class="tag w">стоп</span>' : ""}</b>
+          <span>${amounts(item).map(a => esc(amountText(item, a) + " · " + price(priceOf(item, a)))).join(" / ")}</span></span>
+      </button>
+      <div class="folder-actions"><button data-folder="move" data-id="${id}">Переместить</button>
+        <button data-folder="copy" data-id="${id}">Копировать</button></div>
+    </li>`;
+  };
+  const list = category ? rows.filter(r => r.section === section.id && r.category === category.id).map(dishRow) : active.map(folderRow);
+  return `<div class="folders">
+    ${section ? `<div class="folder-path"><button class="link" data-folder="root">Разделы</button> ›
+      ${category ? `<button class="link" data-folder="back">${esc(section.title.ru)}</button> › ` : ""}${esc(heading)}
+    </div>` : ""}
+    <div class="folder-head"><h1>${esc(heading)}</h1>
+      ${category ? '<button class="btn" data-folder="new-item">+ Новая позиция</button>'
+        : `<button class="btn" data-folder="create">+ ${section ? "Новая категория" : "Новый раздел"}</button>`}</div>
+    <p class="sub">${category ? "Нажмите на блюдо, чтобы открыть его карточку." : section
+      ? "Откройте категорию, чтобы увидеть блюда." : "Откройте раздел, чтобы увидеть категории и блюда."}</p>
+    ${copied ? `<div class="folder-copy" role="status"><span>Скопировано «<b>${esc(copied.item.name.ru)}</b>»</span>
+      <button class="btn sm" data-folder="paste">Вставить…</button><button class="link small" data-folder="clear">Отмена</button></div>` : ""}
+    ${list.length ? `<ul class="folder-list">${list.join("")}</ul>` : `<p class="folder-empty">${category
+      ? "В категории пока нет блюд. Создайте позицию или перенесите её из другой категории."
+      : section ? "В разделе пока нет категорий." : "В меню пока нет разделов."}</p>`}
+    ${lastSection ? '<p class="note">В меню должен остаться хотя бы один раздел.</p>' : ""}
+    ${!category && archived.length ? `<h2>Удалённые ${section ? "категории" : "разделы"}</h2>
+      <ul class="folder-list archived">${archived.map(folderRow).join("")}</ul>` : ""}
+    <dialog class="folder-dialog" aria-labelledby="folder-title"></dialog>
+  </div>${S.edit ? `<div class="drawer-bg" data-act="close-edit"></div>${renderEditor()}` : ""}`;
+}
+
+function folderAction(action, id) {
+  if (S.role !== "admin" || S.tab !== "sections" || !S.catalogReady || S.edit) return;
+  const { section, category, children } = folderLocation();
+  const folder = children.find(f => f.id === id);
+  switch (action) {
+    case "root": S.folders.section = S.folders.category = null; break;
+    case "back": S.folders.category = null; break;
+    case "open":
+      if (!folder || folder.hidden) return;
+      if (section) S.folders.category = id;
+      else Object.assign(S.folders, { section: id, category: null });
+      break;
+    case "new-item": startNew(section.id, category.id); return render();
+    case "copy": S.folders.copy = id; break;
+    case "clear": S.folders.copy = null; return render();
+    case "move": case "paste": return transferDish(action === "paste", id || S.folders.copy);
+    case "create": case "rename": case "archive": case "restore": return editFolder(action, section, folder);
+    default: return;
+  }
+  render();
+  document.querySelector(".folders").scrollIntoView({ block: "start" });
+}
+
+function editFolder(action, section, folder) {
+  const kind = section ? "категорию" : "раздел";
+  const [heading, label] = {
+    create: [section ? "Новая категория" : "Новый раздел", "Создать"],
+    rename: ["Переименовать " + kind, "Сохранить"],
+    archive: ["Удалить " + kind + "?", "Удалить"],
+    restore: ["Восстановить " + kind, "Восстановить"],
+  }[action];
+  const title = folder?.title || {};
+  const naming = action !== "archive";
+  const fields = naming ? `
+    <label class="f" for="folder-ru">Название · русский *</label>
+    <input class="field" id="folder-ru" value="${esc(title.ru)}" required maxlength="80" autofocus>
+    <label class="f" for="folder-en">English</label>
+    <input class="field" id="folder-en" value="${esc(title.en === title.ru ? "" : title.en)}" maxlength="80">
+    <label class="f" for="folder-zh">中文</label>
+    <input class="field" id="folder-zh" value="${esc(title.zh === title.ru ? "" : title.zh)}" maxlength="80">
+    <p class="note">Если перевод не указан, гости увидят русское название.</p>`
+    : `<p>«<b>${esc(title.ru)}</b>» исчезнет из меню гостей. Все ${section ? "" : "категории и "}блюда сохранятся.
+      Восстановить ${kind} можно будет здесь же.</p>`;
+  folderDialog(heading, label, fields, () => {
+    // Do not mutate the live catalog until the server has accepted this revision.
+    const next = structuredClone(S.structure.sections);
+    const siblings = section ? next.find(s => s.id === section.id).categories : next;
+    let target = siblings.find(f => f.id === folder?.id);
+    if (action === "create") {
+      target = { id: (section ? "category-" : "section-") + crypto.randomUUID(), ...(section ? {} : { categories: [] }) };
+      siblings.push(target);
+    }
+    if (naming) {
+      const ru = val("folder-ru").trim();
+      if (!ru) throw new Error("Введите название.");
+      if (siblings.some(f => f !== target && !f.hidden && f.title.ru.trim().toLowerCase() === ru.toLowerCase())) {
+        throw new Error("Такое название уже есть в этой папке.");
+      }
+      target.title = { ru, en: val("folder-en").trim() || ru, zh: val("folder-zh").trim() || ru };
+    }
+    target.hidden = !naming;
+    return { operation: "save", payload: { sections: next }, success: {
+      create: section ? "Категория создана" : "Раздел создан",
+      rename: "Название сохранено", archive: section ? "Категория удалена" : "Раздел удалён",
+      restore: section ? "Категория восстановлена" : "Раздел восстановлен",
+    }[action] };
+  });
+}
+
+function transferDish(copy, id) {
+  const row = catalog().find(r => r.item.id === id);
+  if (!row) return toast("Позиция больше недоступна.");
+  const destinations = sections().map(s => ({
+    ...s, categories: s.categories.filter(c => copy || c.id !== row.category),
+  })).filter(s => s.categories.length);
+  if (!destinations.length) return toast("Сначала создайте другую категорию.");
+  const { section, category } = folderLocation();
+  const options = (items, current) => items.map(({ id, title }) =>
+    `<option value="${esc(id)}" ${id === current ? "selected" : ""}>${esc(title)}</option>`).join("");
+  const label = copy ? "Вставить" : "Переместить";
+  const fields = `<p>«<b>${esc(row.item.name.ru)}</b>»</p>
+    <label class="f" for="dest-section">Раздел</label>
+    <select class="field" id="dest-section" required>${options(destinations, section?.id)}</select>
+    <label class="f" for="dest-category">Категория</label>
+    <select class="field" id="dest-category" required></select>
+    <p class="note">${copy ? "У копии будут те же цены и фото. Правки копии не затронут оригинал."
+      : "Блюдо исчезнет из прежней категории. Его карточка и цены сохранятся."}</p>`;
+  folderDialog(label + (copy ? " копию" : " блюдо"), label, fields, () => ({
+    operation: copy ? "copy" : "move",
+    payload: { sections: S.structure.sections, id, source_section: row.section, source_category: row.category,
+      section_id: val("dest-section"), category_id: val("dest-category"), item: row.base },
+    success: copy ? "Копия добавлена" : "Блюдо перемещено",
+  }));
+  const update = () => {
+    const choices = destinations.find(s => s.id === val("dest-section")).categories;
+    document.getElementById("dest-category").innerHTML = '<option value="">Выберите категорию</option>' + options(choices, category?.id);
+  };
+  document.getElementById("dest-section").onchange = update;
+  update();
+}
+
+function folderDialog(heading, label, fields, request) {
+  const dialog = document.querySelector(".folder-dialog");
+  dialog.innerHTML = `<form><h2 id="folder-title">${heading}</h2>${fields}
+    <div class="error" role="alert"></div>
+    <div class="folder-actions"><button class="btn ${label === "Удалить" ? "danger" : ""}" type="submit">${label}</button>
+      <button class="btn line" type="button">Отмена</button></div></form>`;
+  const form = dialog.querySelector("form"), submit = form.querySelector('[type="submit"]');
+  const error = form.querySelector(".error");
+  const revision = S.structure.revision, generation = sessionManager.generation;
+  dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
+  form.querySelector('[type="button"]').onclick = () => dialog.close();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled || S.role !== "admin" || sessionManager.generation !== generation) return;
+    error.textContent = "";
+    let change;
+    try { change = request(); }
+    catch (e) { error.textContent = problem(e); return; }
+    const busy = saving => {
+      for (const control of form.elements) control.disabled = saving;
+      submit.textContent = saving ? "Сохраняем…" : label;
+    };
+    busy(true);
+    const { operation, payload, success } = change;
+    let message = success;
+    try {
+      const saved = await boundedRequest(signal => authed("/rest/v1/rpc/manage_menu_structure", {
+        method: "POST", signal, body: { p_operation: operation, p_revision: revision, p_payload: payload },
+      }));
+      if (sessionManager.generation !== generation) return;
+      S.structure = saved;
+      if (operation !== "save") {
+        Object.assign(S.folders, { section: payload.section_id, category: payload.category_id });
+        if (operation === "copy") S.folders.copy = null;
+      }
+    } catch (e) {
+      if (sessionManager.generation !== generation) return;
+      if (/structure_conflict|invalid_destination|item_missing/.test(e.message)) {
+        message = "Меню изменилось. Проверьте данные и повторите действие.";
+      } else if (authUnavailable(e)) {
+        message = "Сервер не ответил. Проверьте, сохранились ли изменения.";
+      } else {
+        busy(false);
+        error.textContent = /invalid_structure/.test(e.message) ? "Проверьте названия разделов и категорий." : problem(e);
+        return;
+      }
+    }
+    // An acknowledged write must not be repeated if refreshing the catalog fails.
+    try { await loadAll(); }
+    catch {
+      if (sessionManager.generation !== generation) return;
+      S.catalogReady = false;
+      S.catalogError = true;
+      message += " Обновите каталог.";
+    }
+    if (sessionManager.generation !== generation) return;
+    dialog.close();
+    render();
+    toast(message);
+  };
+  dialog.showModal();
+}
+
 // ── Menu and prices ─────────────────────────────────────────────────────────
 function renderMenu() {
   const q = S.query.trim().toLowerCase();
   const rows = catalog().filter(r => !q || [r.item.name.ru, r.item.name.en].some(n => n?.toLowerCase().includes(q)));
+  const active = sections(), hasCategories = active.some(s => s.categories.length);
   let html = "";
-  for (const s of sections()) for (const c of s.categories) {
+  for (const s of active) for (const c of s.categories) {
     const list = rows.filter(r => r.section === s.id && r.category === c.id);
     if (!list.length) continue;
     html += `<tr class="cat"><td colspan="4">${esc(s.title)} · ${esc(c.title)}</td></tr>` + list.map(r => {
@@ -347,7 +594,9 @@ function renderMenu() {
       : '<p class="note" role="status">Загружаем актуальные позиции и цены…</p>'}
     <p class="note" style="margin:-8px 0 16px">Цену кофе на альтернативном молоке задайте в самом напитке: блок «Цены» → «на альт. молоке».</p>
     <div class="split"><div><div class="row menu-tools" style="margin-bottom:12px"><input class="field" id="q" placeholder="Поиск по меню" value="${esc(S.query)}" style="max-width:360px">
-      <button class="btn" data-act="new-item" ${S.catalogReady ? "" : "disabled"}>+ Новая позиция</button></div>
+      <button class="btn" data-act="new-item" ${S.catalogReady && hasCategories ? "" : "disabled"}>+ Новая позиция</button></div>
+    ${S.catalogReady && !hasCategories ? `<p class="note">${S.role === "admin"
+      ? 'Создайте или восстановите категорию на вкладке «Разделы».' : "Нет доступных категорий. Обратитесь к владельцу."}</p>` : ""}
       <div class="table-scroll"><table><thead><tr><th></th><th>Позиция</th><th>Цены</th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table></div></div>
     ${S.edit ? `<div class="drawer-bg" data-act="close-edit"></div>${renderEditor()}` : ""}</div>`;
 }
@@ -361,9 +610,10 @@ function startEdit(id) {
     unit: cuts ? "cut" : single?.unit || "g", portions: cuts || [], amount: single && single.unit !== "pc" ? single.amount : "",
     allergens: new Set((single || it.variants[0]).allergens || []), error: null, busy: false };
 }
-function startNew() {
-  const s = sections()[0];
-  S.edit = { id: null, isNew: true, row: null, section: s.id, category: "", simple: true, unit: "g", portions: [...CUTS], amount: "",
+function startNew(section, category = "") {
+  const s = sections().find(s => section ? s.id === section && s.categories.some(c => c.id === category) : s.categories.length);
+  if (!s) return;
+  S.edit = { id: null, isNew: true, row: null, section: s.id, category, simple: true, unit: s.id === "desserts" ? "pc" : "g", portions: [...CUTS], amount: "",
     allergens: new Set(), error: null, busy: false };
 }
 const val = (id) => document.getElementById(id)?.value ?? "";
@@ -420,7 +670,7 @@ function renderItemPhotos(edit) {
   </fieldset>`;
 }
 function renderFlavors(item, value, busy) {
-  const flavors = item.flavors || [], mochi = isMochi(item.id), juice = item.id === RICH_JUICE;
+  const flavors = item.flavors || [], mochi = isMochi(item), juice = productKind(item) === RICH_JUICE;
   const title = mochi ? "Вкусы моти" : juice ? "Вкусы сока" : flavors.some(f => f.group) ? "Сорта" : "Вкусы";
   const help = mochi ? "Укажите КБЖУ за 1 шт. Если данных нет, оставьте все четыре поля пустыми."
     : juice ? "Укажите КБЖУ за порцию каждого вкуса. Общие КБЖУ действуют, пока ни у одного вкуса нет своих значений." : "";
@@ -431,7 +681,7 @@ function renderFlavors(item, value, busy) {
       const photo = item.id + ":" + f.id;
       const nameField = (lang, label) => {
         const id = `e-fname-${f.id}-${lang}`;
-        return `<label class="f">${label}<input class="field" maxlength="${flavorNameLimit(item.id)}" aria-label="${esc(f.name.ru)} · ${label}"
+        return `<label class="f">${label}<input class="field" maxlength="${flavorNameLimit(item)}" aria-label="${esc(f.name.ru)} · ${label}"
           id="${esc(id)}" value="${value(id, f.name[lang])}" ${lang === "ru" ? "required" : ""}></label>`;
       };
       return `<div class="menu-flavor">
@@ -448,7 +698,7 @@ function renderFlavors(item, value, busy) {
             return `<label class="f">Цена, ₽${sizes.length > 1 ? " · " + esc(amountText(item, a)) : ""}
               <input class="field" type="number" min="0" id="${esc(id)}" value="${value(id, S.prices[photo]?.[a])}"></label>`;
           }).join("")}
-          ${hasFlavorNutrition(item.id) ? nutritionFields.map(([key, label]) => {
+          ${hasFlavorNutrition(item) ? nutritionFields.map(([key, label]) => {
             const id = `e-fn-${f.id}-${key}`;
             return `<label class="f">${label}<input class="field" inputmode="decimal" aria-label="${esc(f.name.ru)} · ${label}" id="${esc(id)}" value="${value(id, f.nutrition?.[key])}"></label>`;
           }).join("") : ""}
@@ -462,11 +712,13 @@ function renderEditor() {
   const e = S.edit, it = e.row?.item, typed = e.typed || {};
   const v = (id, fallback) => esc(typed[id] ?? fallback ?? "");
   const secs = sections(), cats = secs.find(s => s.id === e.section)?.categories || [];
-  const hasPreorders = cakeSizesAllowed(e.section, e.category, it?.id) && e.unit === "cut" && e.portions.includes(1);
+  const hasPreorders = cakeSizesAllowed(e.section, e.category, productKind(it)) && e.unit === "cut" && e.portions.includes(1);
   const flavors = it?.flavors || [];
-  const juice = it?.id === RICH_JUICE, mochi = isMochi(it?.id);
-  const flavorLimit = flavorNameLimit(it?.id);
+  const juice = productKind(it) === RICH_JUICE, mochi = isMochi(it);
+  const flavorLimit = flavorNameLimit(it);
   const units = e.section === "desserts" ? [["pc", "штучно / целиком"], ["cut", "порциями"]] : [["g", "граммы"], ["ml", "мл"], ["pc", "штука"]];
+  // Keep the original unit visible when a dish has been moved across sections.
+  if (e.simple && !units.some(([unit]) => unit === e.unit)) units.push([e.unit, e.unit === "cut" ? "порциями" : unitText(e.unit)]);
   // One price per portion of a cake, per size of a drink, or one for a single serving ("one").
   const priceFields = e.simple && e.unit !== "cut" ? [["one", "Цена", it && !isCut(it) ? priceOf(it, it.variants[0].amount) : ""]]
     : (e.simple ? CUTS.filter(a => e.portions.includes(a)) : amounts(it)).map(a => [a, e.simple ? cutText(a) : amountText(it, a), it ? priceOf(it, a) : ""]);
@@ -475,8 +727,8 @@ function renderEditor() {
   return `<div class="panel"><div class="row editor-heading"><h2>${e.isNew ? "Новая позиция" : "Редактирование"}</h2>
       <button class="link" data-act="close-edit">Закрыть</button></div>
     ${e.isNew ? "" : renderItemPhotos(e)}
-    <div class="grid2"><div><label class="f">Раздел</label><select class="field" id="e-section">${secs.map(s => `<option value="${s.id}" ${s.id === e.section ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></div>
-      <div><label class="f">Категория</label><select class="field" id="e-category"><option value="">—</option>${cats.map(c => `<option value="${c.id}" ${c.id === e.category ? "selected" : ""}>${esc(c.title)}</option>`).join("")}</select></div></div>
+    <div class="grid2"><div><label class="f">Раздел</label><select class="field" id="e-section">${secs.map(s => `<option value="${esc(s.id)}" ${s.id === e.section ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></div>
+      <div><label class="f">Категория</label><select class="field" id="e-category"><option value="">—</option>${cats.map(c => `<option value="${esc(c.id)}" ${c.id === e.category ? "selected" : ""}>${esc(c.title)}</option>`).join("")}</select></div></div>
     <label class="f">Название · русский *</label><input class="field" id="e-name-ru" value="${v("e-name-ru", it?.name.ru)}">
     <div class="grid2"><div><label class="f">English · переводится сам</label><input class="field" id="e-name-en" value="${v("e-name-en", it?.name.en)}"></div>
       <div><label class="f">中文 · переводится сам</label><input class="field" id="e-name-zh" value="${v("e-name-zh", it?.name.zh)}"></div></div>
@@ -535,7 +787,7 @@ function flavorEdits(item, fields) {
     }
     const change = {};
     if (Object.keys(names).length) change.names = names;
-    if (hasFlavorNutrition(item.id)) {
+    if (hasFlavorNutrition(item)) {
       let nutrition;
       try { nutrition = readNutrition(fields, `e-fn-${f.id}-`); }
       catch (error) { throw new Error("«" + name.ru + "». " + error.message); }
@@ -614,12 +866,12 @@ async function saveMenuEdit(row, changeFlavors) {
   if (["assorted-drinks", "lemonades"].includes(editor.row?.baseCategory)) {
     row.created_at = "2026-01-01T00:00:00Z";
   }
-  if (editor.row?.item.flavors || hasFlavorNutrition(row.id)) return saveFlavorEdit(row, changeFlavors);
+  if (editor.row?.item.flavors || hasFlavorNutrition(editor.row?.item)) return saveFlavorEdit(row, changeFlavors);
   await upsert("menu_items", [row]);
 }
 async function editFlavor(removeId = null) {
   const e = S.edit;
-  if (!isAdmin() || !e || e.busy || (!isMochi(e.id) && e.id !== RICH_JUICE)) return;
+  if (!isAdmin() || !e || e.busy || !hasFlavorNutrition(e.row?.item)) return;
   keepEditor();
   const ru = (e.typed["e-flavor-ru"] || "").trim(), en = (e.typed["e-flavor-en"] || "").trim();
   if (removeId) {
@@ -633,14 +885,14 @@ async function editFlavor(removeId = null) {
   e.busy = true; e.error = null; render();
   try {
     await saveMenuEdit({ id: e.id, section_id: e.row.section, category_id: e.row.category }, flavors => {
-      if (removeId) return isMochi(e.id)
+      if (removeId) return isMochi(e.row.item)
         ? flavors.map(f => f.id === removeId ? { ...f, hidden: true } : f)
         : flavors.filter(f => f.id !== removeId);
       const zh = (e.typed["e-flavor-zh"] || "").trim();
       const name = loc(ru, en, zh);
       const existing = flavors.find(f => sameFlavorName(f.name.ru, ru));
-      if (existing && !(isMochi(e.id) && existing.hidden)) throw new Error("flavor_exists");
-      if (isMochi(e.id) && flavors.some(f => f !== existing && (sameFlavorName(f.name.en, name.en) || (zh && sameFlavorName(f.name.zh, zh))))) {
+      if (existing && !(isMochi(e.row.item) && existing.hidden)) throw new Error("flavor_exists");
+      if (isMochi(e.row.item) && flavors.some(f => f !== existing && (sameFlavorName(f.name.en, name.en) || (zh && sameFlavorName(f.name.zh, zh))))) {
         throw new Error("flavor_exists");
       }
       if (existing) restored = true;
@@ -673,7 +925,9 @@ async function saveItem() {
   e.section = t["e-section"]; e.category = t["e-category"];
   const name = loc(t["e-name-ru"], t["e-name-en"], t["e-name-zh"]);
   if (!name) { e.error = "Введите название."; return render(); }
-  if (!e.category) { e.error = "Выберите категорию."; return render(); }
+  if (!sections().find(s => s.id === e.section)?.categories.some(c => c.id === e.category)) {
+    e.error = "Выберите доступную категорию."; return render();
+  }
   if (e.busy) return;
   if (e.newsMode === "separate" && !e.newsPhoto && !S.photos[e.id + ":news"]) {
     e.error = "Выберите фото для новинки.";
@@ -710,7 +964,7 @@ async function saveItem() {
     description: loc(t["e-desc-ru"], t["e-desc-en"], t["e-desc-zh"]), ingredients: loc(t["e-ingr-ru"], t["e-ingr-en"], "") };
   for (const k of ["description", "ingredients"]) if (!item[k]) delete item[k];
   delete item.price;
-  const hasFlavors = !!it?.flavors || hasFlavorNutrition(item.id);
+  const hasFlavors = !!it?.flavors || hasFlavorNutrition(item);
   if (hasFlavors) {
     if ("price" in it && amounts(it).every(a => t[e.simple && e.unit !== "cut" ? "e-price-one" : "e-price-" + a] === String(priceOf(it, a) ?? ""))) item.price = it.price;
     if (e.unit === "pc" && !e.allergens.size) {
@@ -766,6 +1020,7 @@ async function saveItem() {
     await loadAll();
     toast(e.isNew ? "Добавлено в меню" : "Сохранено");
     startEdit(item.id);
+    if (S.tab === "sections") Object.assign(S.folders, { section: e.section, category: e.category });
   } catch (err) { e.error = problem(err); e.busy = false; }
   render();
 }
@@ -1053,7 +1308,7 @@ const stockEntries = (row) => {
   const item = row.item;
   const counted = pastryStockRow(row) ? (isCut(item) ? "cut" : "pc") : null;
   return [
-    { title: item.name.ru, key: item.id, counted: item.flavors?.length || isMochi(item.id) ? null : counted },
+    { title: item.name.ru, key: item.id, counted: item.flavors?.length || isMochi(item) ? null : counted },
     ...(item.flavors || []).map(f => ({ title: "· " + f.name.ru, key: item.id + ":" + f.id, counted })),
     ...cakeSizes(row).map(a => ({ title: "· " + cakeSizeText(a) + " · предзаказ", key: item.id + ":diameter:" + a, counted: null })),
   ];
@@ -1400,11 +1655,11 @@ function targetPicker(targets, onlySection) {
     ${s.categories.filter(c => c.id !== "new").map(c => {
       const whole = targets.includes("cat:" + c.id), items = catalog().filter(r => r.section === s.id && r.category === c.id && !r.item.hidden);
       const open = whole || items.some(r => targets.includes("item:" + r.item.id)) || S.expanded?.has(c.id);
-      return `<div style="margin:6px 0"><button class="chip ${whole ? "on" : ""}" data-target="cat:${c.id}">${esc(c.title)} — всё</button>
+      return `<div style="margin:6px 0"><button class="chip ${whole ? "on" : ""}" data-target="cat:${esc(c.id)}">${esc(c.title)} — всё</button>
         ${open ? `<div class="chips" style="margin:6px 0 0 14px">${items.map(r => whole
           ? `<button class="chip ${targets.includes("-item:" + r.item.id) ? "off" : "on"}" data-target="-item:${esc(r.item.id)}">${esc(r.item.name.ru)}</button>`
           : `<button class="chip ${targets.includes("item:" + r.item.id) ? "on" : ""}" data-target="item:${esc(r.item.id)}">${esc(r.item.name.ru)}</button>`).join("")}</div>`
-          : `<button class="link small" data-expand="${c.id}">отдельные…</button>`}</div>`;
+          : `<button class="link small" data-expand="${esc(c.id)}">отдельные…</button>`}</div>`;
     }).join("")}</div>`).join("");
 }
 function toggleTarget(list, t) {
@@ -1800,7 +2055,7 @@ function afterRender() {
 // Esc closes the open form.
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
-  if (document.getElementById("photo-crop")?.open) return;
+  if (document.getElementById("photo-crop")?.open || document.querySelector(".folder-dialog[open]")) return;
   if (S.pastryAct.report) return closePastryAct();
   if (S.writeoff.report) { S.writeoff.report = null; return render(); }
   if (S.stockChange && !S.stockChange.busy) { S.stockChange = null; return render(); }
@@ -1941,7 +2196,7 @@ document.addEventListener("change", async (ev) => {
   }
 });
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-tab],[data-act],[data-history-days],[data-unplan],[data-edit],[data-unit],[data-portion],[data-allergen],[data-stop],[data-count],[data-uncount],[data-stock-change],[data-promo],[data-promo-post],[data-addon],[data-target],[data-expand],[data-day],[data-kind],[data-period]");
+  const el = ev.target.closest("[data-tab],[data-act],[data-folder],[data-history-days],[data-unplan],[data-edit],[data-unit],[data-portion],[data-allergen],[data-stop],[data-count],[data-uncount],[data-stock-change],[data-promo],[data-promo-post],[data-addon],[data-target],[data-expand],[data-day],[data-kind],[data-period]");
   if (!el) return;
   const d = el.dataset;
   if (!S.role) {
@@ -1949,6 +2204,7 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (isPastry() && d.tab !== "intake" && !["signout", "intake-save", "intake-refresh"].includes(d.act)) return;
+  if (d.folder) return folderAction(d.folder, d.id);
   if (d.historyDays) return selectPastryHistoryDays(d.historyDays);
   if (d.stockChange) return openStockChange(d.stockChange);
   if (d.tab) { S.tab = d.tab; store.set("adminTab", d.tab); S.query = ""; S.stockChange = null; render();

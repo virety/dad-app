@@ -54,6 +54,47 @@
   .whole-word { white-space: nowrap; }
   .table-scroll { overflow-x: auto; max-width: 100%; }
   .menu-tools { flex-wrap: wrap; }
+  .folders { max-width: 960px; overflow-wrap: anywhere; scroll-margin-top: 20px; }
+  .folder-head, .folder-copy, .folder-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .folder-head { justify-content: space-between; margin-bottom: 8px; }
+  .folder-head h1 { margin: 0; }
+  .folder-path { margin-bottom: 14px; line-height: 2; color: #555F9F; }
+  .folder-path button { color: var(--blue); }
+  .folder-list { margin: 0; list-style: none; padding: 0; border: 1px solid var(--rule); border-radius: 16px; }
+  .folder-row { display: flex; gap: 12px; align-items: center; padding: 8px 16px 8px 8px; }
+  .folder-row + .folder-row { border-top: 1px solid var(--hair); }
+  .folder-main { display: flex; flex: 1; min-width: 0; gap: 12px; align-items: center; padding: 8px; border-radius: 10px; text-align: left; }
+  button.folder-main:hover, .folder-row .folder-actions button:enabled:hover { background: var(--tint); }
+  .folder-row button:disabled { opacity: .45; cursor: default; }
+  .folder-main > span:last-child:not(.folder-label) { font-size: 24px; }
+  .folder-icon { stroke: currentColor; fill: var(--tint); stroke-width: 1.5; stroke-linejoin: round; padding: 4px; }
+  .folder-icon, .folder-main .thumb { flex: none; }
+  .folder-label { flex: 1; min-width: 0; }
+  .folder-label b { display: block; font-size: 16px; overflow-wrap: anywhere; }
+  .folder-label > span, .folders .sub { color: #555F9F; }
+  .folder-label > span { font-size: 12px; }
+  .folder-row .folder-actions { gap: 2px; }
+  .folder-row .folder-actions button { padding: 12px 10px; font-weight: 700; font-size: 13px; border-radius: 10px; }
+  .folder-list.archived, .folder-empty { background: var(--side); }
+  .folder-list.archived .folder-main { color: #555F9F; }
+  .folder-empty, .folder-copy { padding: 16px; border-radius: 12px; }
+  .folder-copy { background: var(--tint); margin: 0 0 16px; }
+  .folder-copy > span { flex: 1 1 160px; }
+  .folder-dialog { width: min(420px, calc(100% - 24px)); border: 0; border-radius: 18px; color: var(--blue); padding: 22px; }
+  .folder-dialog::backdrop { background: rgba(22,28,62,.5); }
+  .folder-dialog h2 { margin: 0 0 14px; }
+  .folder-dialog .folder-actions { margin-top: 18px; }
+  .folder-dialog label.f, .folder-dialog .note { color: #555F9F; }
+  @media (max-width: 940px) {
+    .folder-row { flex-direction: column; gap: 0; align-items: stretch; padding: 8px; }
+    .folder-row .folder-actions button { flex: 1; padding-inline: 4px; }
+    .folder-row .folder-actions { border-top: 1px solid var(--hair); margin-top: 4px; }
+  }
+  @media (max-width: 600px) {
+    .folder-head h1 { font-size: 23px; }
+    .folder-dialog .field { font-size: 16px; }
+    .folder-copy > span { flex-basis: 100%; }
+  }
   .intake-history-filters .chips { margin-bottom: 8px; }
   .intake-history-filters input { min-width: 0; min-height: 42px; }
   .pastry-act-controls { align-items: end; flex-wrap: wrap; }
@@ -181,7 +222,7 @@
   </div>
 </dialog>
 <div id="root"></div>
-<script src="./common.js?v=2.0.17"></script>
-<script src="./admin.js?v=2.0.17"></script>
+<script src="./common.js?v=2.0.18"></script>
+<script src="./admin.js?v=2.0.18"></script>
 </body>
 </html>
