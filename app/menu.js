@@ -386,6 +386,7 @@ function merge() {
       item.variants.push({ amount, unit: "diameter", price: wholePrice == null ? null : wholePrice * cakeMultiplier(amount),
         nutrition: multiplyNutrition(whole.nutrition, cakeMultiplier(amount)), per100: whole.per100,
         nutritionEstimated: whole.nutritionEstimated,
+        nutritionWeightGrams: whole.nutritionWeightGrams ? whole.nutritionWeightGrams * cakeMultiplier(amount) : undefined,
         allergens: whole.allergens, mayContain: whole.mayContain });
     }
   }
@@ -492,7 +493,6 @@ const selectedIngredients = (v, selection) => {
   return eligibleIngredients(v).filter(ingredient => ids.includes(ingredient.id));
 };
 const isDeliveryCheckout = (checkout = S.checkout) => checkout.fulfillment === "delivery";
-// Drink add-ons (syrups, jam, cinnamon…) the owner keeps in the app; targets "cat:<category>" or "item:<item>".
 // Built once per menu: every price asks for it (promotions, add-ons).
 let categoryOf = { menu: null, map: {} };
 function itemCategory(id) {
@@ -537,7 +537,36 @@ const ZH_ADDON_NAMES = {
   "корица": "肉桂", "сахар": "糖",
 };
 const syrupName = (a, lang) => translated({ ru: a.name, en: a.name_en, zh: a.name_zh || ZH_ADDON_NAMES[normalizedAddonName(a.name)] }, lang);
-const addonName = (a) => syrupName(a, S.lang);
+const kitchenArt = {
+  "kitchen-rice": ["🍚", "米饭 · 150 克"], "kitchen-shrimp": ["🍤", "虾仁 · 60 克"],
+  "kitchen-salmon": ["🐟", "三文鱼 · 50 克"], "kitchen-bread": ["🥖", "面包 · 1 片"],
+  "kitchen-egg": ["🥚", "鸡蛋 · 1 个"], "kitchen-avocado": ["🥑", "牛油果 · 80 克"],
+  "kitchen-bacon": ["🥓", "培根 · 50 克"],
+};
+const addonName = (a) => S.lang === "zh" && kitchenArt[a.id] ? kitchenArt[a.id][1] : syrupName(a, S.lang);
+const kitchenExtra = a => a.kind === "Кухня";
+const kitchenPriority = {
+  breakfast: ["egg", "bacon", "avocado", "salmon"], salads: ["avocado", "shrimp", "salmon"],
+  poke: ["avocado", "shrimp", "salmon"], soups: ["bread", "rice"], pasta: ["bread", "shrimp"], mains: ["rice"],
+};
+function renderKitchenExtras(item, offered, selection) {
+  const first = kitchenPriority[itemCategory(item.id)] || [];
+  const rank = a => { const i = first.indexOf(a.id.slice(8)); return i < 0 ? first.length : i; };
+  const options = offered.filter(a => a.id !== "kitchen-egg" || !omissionIds(selection).includes("egg"));
+  if (!options.length) return "";
+  return `<section class="kitchen-extras" aria-labelledby="extra-title">
+    <h4 class="label" id="extra-title">${t("Добавить к блюду", "Add to your dish", "加配菜")}</h4>
+    <p class="note">${t("Можно выбрать несколько. Вес и КБЖУ указаны без добавок.", "Choose any extras. Weight and nutrition exclude extras.", "可多选。重量和营养值不含配菜。")}</p>
+    <div class="extra-grid">${options.sort((a, b) => rank(a) - rank(b)).map(a => {
+      const [title, portion] = addonName(a).split(/\s+·\s+(.+)/);
+      const on = !!selection.addons?.includes(a.id);
+      return `<button class="dish-extra" data-dish-extra="${esc(a.id)}" aria-pressed="${on}">
+        <span class="extra-icon" aria-hidden="true">${kitchenArt[a.id]?.[0] || "🍽️"}</span>
+        <span class="extra-copy"><b>${esc(title)}</b>${portion ? `<span>${esc(portion)}</span>` : ""}</span>
+        <strong>${addonPrice(a)}</strong><span class="extra-mark" aria-hidden="true">${on ? "✓" : "+"}</span>
+      </button>`;
+    }).join("")}</div></section>`;
+}
 const addonPrice = (a) => a.price === 0 ? t("бесплатно", "free", "免费") : "+" + price(a.price);
 const DEFAULT_DRINK_TEMPERATURE = new Map([
   ["americano", "hot"], ["cappuccino", "hot"], ["latte", "hot"],
@@ -610,8 +639,15 @@ function resolve(l) {
   if (v) return { item, v };
   return l.unit === "diameter" ? { item, v: { amount: l.amount, unit: l.unit } } : null;
 }
+function missingKitchenAddon(line) {
+  if (!line.addons?.length) return false;
+  const offered = addonsFor({ id: line.id });
+  return line.addons.some(id => (id.startsWith("kitchen-") || S.addons.some(a => a.id === id && kitchenExtra(a)))
+    && !offered.some(a => a.id === id));
+}
 function cartLineAvailable(line) {
   const variant = resolve(line)?.v;
+  if (missingKitchenAddon(line)) return false;
   if (!variant && (S.structure || requiresFlavor(line.id) || line.id.startsWith("copy-"))) return false;
   return (line.unit !== "diameter" || !!variant) && !cartPreparationChanged(line, variant) && available(line.id, line.flavor, variant);
 }
@@ -698,11 +734,22 @@ function portionNutrition(source, excluded) {
   if (!hasNutrition(base) || excluded.some(component => !hasNutrition(component.nutrition))) return null;
   return Object.fromEntries(NUTRIENTS.map(key => [key, Math.max(0, excluded.reduce((left, component) => left - component.nutrition[key], base[key]))]));
 }
+function servingGrams(v, source, excluded = []) {
+  const weight = source?.nutritionWeightGrams ?? v.nutritionWeightGrams ?? (v.unit === "g" ? v.amount : null);
+  if (!weight || excluded.some(c => !(c.weightGrams > 0))) return null;
+  const grams = excluded.reduce((left, c) => left - c.weightGrams, weight);
+  return grams > 0 ? grams : null;
+}
+function portionLabel(v, source, excluded = []) {
+  const grams = servingGrams(v, source, excluded);
+  const size = v.unit === "cut" ? cutText(v.amount) : v.unit === "diameter" ? diameterText(v.amount)
+    : v.unit === "g" ? "" : v.amount + " " + unit(v.unit);
+  return [size, grams && Math.round(grams) + " " + unit("g")].filter(Boolean).join(" · ");
+}
 function perHundred(variant, source, portion, excluded) {
-  if (!excluded.length) return source?.per100;
-  if (!portion || variant.unit !== "g" || excluded.some(c => !(c.weightGrams > 0))) return null;
-  const grams = excluded.reduce((left, c) => left - c.weightGrams, variant.nutritionWeightGrams ?? variant.amount);
-  if (!(grams > 0)) return null;
+  if (!excluded.length && hasNutrition(source?.per100)) return source.per100;
+  const grams = servingGrams(variant, source, excluded);
+  if (!portion || !grams) return null;
   const result = Object.fromEntries(NUTRIENTS.map(k => [k, portion[k] * 100 / grams]));
   result.kcal = Math.round(result.kcal);
   return result;
@@ -1102,10 +1149,10 @@ function itemRow(item) {
   const facts = hasNutrition(source?.nutrition)
     ? (source.average || source.nutritionEstimated ? "≈ " : "") + kbju(source.nutrition) : missingNutrition(item);
   const { p, promo, fullP, from } = menuPrice(item, v, ok);
-  const sizes = isCut(item) ? offeredVariants(item).filter(v => v.unit === "cut").map(v => cutText(v.amount)).join(" · ")
-    : [...new Set(item.variants.map(v => v.amount))].join(" / ") + " " + unit(v.unit);
+  const sizes = isCut(item) ? offeredVariants(item).filter(v => v.unit === "cut").map(v => portionLabel(v, v)).join(" · ")
+    : [...new Set(item.variants.map(v => v.unit === "g" ? servingGrams(v, v) : v.amount))].join(" / ") + " " + unit(v.unit);
   const whole = isCut(item) ? item.variants.find(v => v.amount === 1) : null, wp = whole ? sortPrice(item, whole, null) : null;
-  const meta = v.unit === "pc" ? "" : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
+  const meta = v.unit === "pc" ? (source?.nutritionWeightGrams ? portionLabel(v, source) : "") : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
   const short = shortItemDescription(item);
   const fresh = S.freshItems.includes(item);
   return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, true)}
@@ -1200,10 +1247,11 @@ function packFlavors() {
   }
 }
 window.addEventListener("resize", () => { syncCategory(true); packFlavors(); });
-document.fonts?.addEventListener("loadingdone", packFlavors);
+document.fonts?.addEventListener("loadingdone", () => { syncCategory(); packFlavors(); });
 // A user can interrupt a smooth jump before its target reaches the header.
 window.addEventListener("scrollend", () => {
-  if (categoryJump?.distance > 1) { categoryJump = null; syncCategory(); }
+  if (categoryJump?.distance > 1) categoryJump = null;
+  syncCategory();
 });
 
 function installHint() {
@@ -1296,11 +1344,14 @@ function renderItem() {
   const source = nutritionSource(item, v, st.flavor, true);
   const nutrition = portionNutrition(source, excluded);
   const per100 = perHundred(v, source, nutrition, excluded);
+  const portion = portionLabel(v, source, excluded);
   const factsTitle = source?.average
     ? (source.partial ? t("Среднее по вкусам с данными", "Average of flavors with data", "有营养数据的口味平均值") : t("Среднее по вкусам", "Flavor average", "各口味平均值"))
     : source?.nutritionEstimated ? t("Примерная пищевая ценность", "Estimated nutrition", "估算营养成分")
     : t("Пищевая ценность", "Nutrition", "营养成分");
-  const chosenExtra = addonsFor(item).filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
+  const offered = addonsFor(item);
+  const inlineExtras = offered.some(kitchenExtra);
+  const chosenExtra = offered.filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
   const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null;
   const isAvailable = available(item.id, st.flavor, v) && (!requiresFlavor(item.id) || itemAvailable(item));
   const p = sortPrice(item, v, st.flavor) == null ? null : sortPrice(item, v, st.flavor) + chosenExtra;
@@ -1321,14 +1372,15 @@ function renderItem() {
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
         ${promo ? `<div class="warn" style="font-weight:800;margin-top:8px"><span class="pct">−${promo.percent}%</span> ${esc(promoTitle(promo))} · ${promoHours(promo)}</div>` : ""}
         ${item.description ? `<p class="item-copy item-description">${productText(L(item.description))}</p>` : ""}
-        ${addonsFor(item).length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(addonsFor(item)).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
+        ${!inlineExtras && offered.length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(offered).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
       ${bottledDrinks.has(catalogId(item.id)) && v.unit === "ml" && sizes.length === 1 ? `<div class="label">${t("Объём", "Size", "容量")} · ${v.amount} ${unit(v.unit)}</div>` : ""}
+      ${!nutrition && servingGrams(v, source, excluded) ? `<div class="label">${t("Выход", "Serving size", "份量")} · ${portion}</div>` : ""}
       ${isCut(item) ? renderCakeChoices(item, variants, st)
         : sizes.length > 1 ? `<div class="label">${t("Объём", "Size")}</div><div class="wrap">${sizes.map(s => `<button class="chip ${s === st.size ? "on" : ""}" data-size="${s}">${s} ${unit(item.variants[0].unit)}</button>`).join("")}</div>` : ""}
       ${renderDrinkChoices(item.id, st, temperature, askIce)}
-      ${addonsFor(item).length ? `<div class="label">${t("Добавки", "Add-ons")}</div>
-        ${(st.addons || []).length ? `<div class="wrap">${addonsFor(item).filter(a => st.addons.includes(a.id)).map(a =>
+      ${!inlineExtras && offered.length ? `<div class="label">${t("Добавки", "Add-ons")}</div>
+        ${(st.addons || []).length ? `<div class="wrap">${offered.filter(a => st.addons.includes(a.id)).map(a =>
           `<button class="chip on" data-unextra="${esc(a.id)}">${esc(addonName(a))}${a.price ? " +" + price(a.price) : ""} ✕</button>`).join("")}</div>` : ""}
         <button class="btn line" data-act="extras-open">${(st.addons || []).length ? t("Изменить добавки", "Change add-ons") : t("Выбрать добавки", "Choose add-ons")}</button>` : ""}
       ${milks.length > 1 ? `<div class="label">${t("Молоко", "Milk")}</div><div class="wrap">${milks.map(m => `<button class="chip ${m === st.milk ? "on" : ""}" data-milk="${m}">${MILKS[m][S.lang === "ru" ? 0 : 1]}${milkDiff(item, st.size, m) > 0 ? " +" + price(milkDiff(item, st.size, m)) : ""}</button>`).join("")}</div>` : ""}
@@ -1338,10 +1390,11 @@ function renderItem() {
           return `<button class="chip word-chip word-label ${f.id === st.flavor ? "on" : ""}" data-flavor="${esc(f.id)}" ${available(item.id, f.id, v) ? "" : "disabled"}>${productText(L(f.name))}${sp != null ? " · " + price(sp) : ""}</button>`; }).join("")}</div>`).join("")}` : ""}
       ${renderCustomization(v, st)}
       ${nutrition ? `<div class="label">${factsTitle}</div><div class="table facts">
-        <div><span>${t("На порцию", "Per serving", "每份")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length || source.average || source.nutritionEstimated ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
+        <div><span>${t("На порцию", "Per serving", "每份")}${portion ? ` (${portion})` : ""}</span><b>${excluded.length || source.average || source.nutritionEstimated ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
         ${hasNutrition(per100) ? `<div><span>${v.unit === "ml" ? t("На 100 мл", "Per 100 ml", "每100毫升") : t("На 100 г", "Per 100 g", "每100克")}</span><b>${excluded.length || source.average || source.nutritionEstimated ? "≈ " : ""}${kbju(per100)}</b></div>` : ""}</div>
         <div class="note">${t("Ккал / Б / Ж / У", "Kcal / P / F / C", "千卡 / 蛋白 / 脂肪 / 碳水")}</div>`
         : `<p class="note">${excluded.length ? t("КБЖУ для этого состава пока нет. ", "Nutrition for these options is unavailable. ", "暂无此组合的营养信息。") : ""}${missingNutrition(item)}</p>`}
+      ${inlineExtras ? renderKitchenExtras(item, offered, st) : ""}
       <div class="label">${t("Аллергены", "Allergens")}</div>
       <div style="font-size:14px">${v.allergens?.length ? `<b>${t("Содержит:", "Contains:")}</b> ${al(v.allergens)}` : ""}
         ${v.mayContain?.length ? `<div><b>${t("Может содержать:", "May contain:")}</b> ${al(v.mayContain)}</div>` : ""}
@@ -1572,20 +1625,23 @@ function renderCart() {
     const f = r.item.flavors?.find(f => f.id === l.flavor);
     const p = unitPrice(l, r), extras = addonsOf(l);
     const preparation = drinkSummary(l);
-    const details = [r.v.unit === "cut" ? cutText(r.v.amount) : isCakePreorder(r.v) ? diameterText(r.v.amount) + t(" · предзаказ", " · pre-order") : r.v.unit !== "pc" ? r.v.amount + " " + unit(r.v.unit) : null, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
+    const portion = portionLabel(r.v, f ?? r.v, excludedComponents(r.v, l));
+    const details = [isCakePreorder(r.v) ? portion + t(" · предзаказ", " · pre-order") : r.v.unit === "pc" && !servingGrams(r.v, f) ? null : portion, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
     const ok = available(l.id, l.flavor, r.v);
     const removed = excludedComponents(r.v, l).map(component => L(component.name)).filter(Boolean);
     return `<div class="row cart-line">${thumb(l.id)}<div class="row-content"><div class="info"><span class="name word-label">${productText(L(r.item.name))}</span><span class="meta word-label">${productText(details)}</span>
       ${preparation ? `<span class="drink-notes">${productText(preparation)}</span>` : ""}
       ${extras.length ? `<span class="meta word-label" style="color:var(--blue);font-weight:600">+ ${productText(extras.map(a => addonName(a).toLowerCase()).join(", "))}</span>` : ""}
       ${renderRemovedIngredients(removed)}
+      ${missingKitchenAddon(l) ? `<span class="out">${t("Добавка недоступна. Удалите блюдо и выберите добавки заново.", "An extra is unavailable. Remove this dish and choose again.", "配菜已售罄，请移除此菜品并重新选择。")}</span>` : ""}
       ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
       ${ok ? (over.has(lineKey(l)) ? `<span class="out">${t("Уменьшите количество", "Reduce quantity")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
       <div class="cart-actions">${p != null ? `<span class="price">${price(p * l.quantity)}</span>` : ""}
       <div class="qty" style="height:36px"><button data-dec="${i}" style="height:34px;width:34px">−</button><span>${l.quantity}</span><button data-inc="${i}" style="height:34px;width:34px">+</button></div></div></div></div>`;
   }).join("");
   const nutrition = cartNutrition();
-  const nutritionText = nutrition ? `<p class="note">${t("КБЖУ заказа", "Order nutrition")}${nutrition.incomplete ? t(" (частично)", " (partial)") : ""} · ${nutrition.estimate ? "≈ " : ""}${esc(kbju(nutrition.total))}</p>` : "";
+  const hasKitchenExtras = S.cart.some(l => addonsOf(l).some(kitchenExtra));
+  const nutritionText = nutrition ? `<p class="note">${hasKitchenExtras ? t("КБЖУ без добавок", "Nutrition excluding extras", "不含配菜的营养成分") : t("КБЖУ заказа", "Order nutrition")}${nutrition.incomplete ? t(" (частично)", " (partial)") : ""} · ${nutrition.estimate ? "≈ " : ""}${esc(kbju(nutrition.total))}</p>` : "";
   return `<div class="page">${topBar(`<button class="link warn" data-act="empty">${t("Очистить", "Clear")}</button>`)}<h1>${t("Мой заказ", "My order")}</h1>
     ${renderFulfillment()}${cards}${lines}${nutritionText}<div class="total"><span>${t("К оплате", "To pay")}</span><b>${cartFullTotal() != null ? `<s class="muted" style="font-size:.7em">${price(cartFullTotal())}</s>` : ""}<span>${total != null ? price(total) : "—"}</span></b></div>${renderCheckout()}</div>`;
 }
@@ -1653,6 +1709,7 @@ function renderCheckout() {
     : deliveryAddressTooLong(address) ? t("Сократите адрес и детали доставки до 200 символов.", "Shorten the address and delivery details to 200 characters.") : null;
   const ok = !reason && c.name.trim() && (!pre || slot) && (!delivery || address);
   return `${heading}<div class="stack" style="margin-top:12px">
+    <a class="note" href="../terms.html" target="_blank" rel="noopener">${t("Условия заказа и контакты", "Ordering terms and contacts", "订购条款和联系方式")}</a>
     ${privacyLink()}
     <input class="field" id="c-name" placeholder="${t("Ваше имя", "Your name")}" value="${esc(c.name)}">
     <div class="note">${t("Телефон", "Phone")}: ${esc(phoneText(guestPhone()))} · ${t("бариста позвонит, если с заказом что-то не так", "the barista calls if something is wrong")}</div>
@@ -2029,6 +2086,10 @@ function updateIngredientSelection(d) {
     if (chosen.has(d.omit)) chosen.delete(d.omit);
     else chosen.add(d.omit);
     selection.omissions = [...chosen].sort();
+    if (chosen.has("egg") && selection.addons?.includes("kitchen-egg")) {
+      selection.addons = selection.addons.filter(id => id !== "kitchen-egg");
+      toast(t("Убрали и дополнительное яйцо", "Extra egg removed too", "已同时取消加蛋"));
+    }
   }
   render();
 }
@@ -2151,6 +2212,12 @@ document.addEventListener("click", async (e) => {
     else { c.sbpEarlyAccess = false; c.payment = d.pay; store.set("payment", d.pay); }
     c.error = null; render(); return;
   }
+  if (d.dishExtra && S.item) {
+    const chosen = new Set(S.item.addons);
+    if (!chosen.delete(d.dishExtra)) chosen.add(d.dishExtra);
+    S.item.addons = [...chosen];
+    render(); return;
+  }
   if (d.unextra && S.item) { S.item.addons = (S.item.addons || []).filter(x => x !== d.unextra); render(); return; }
   if (d.extra && S.extras) { const c = S.extras.chosen; S.extras.chosen = c.includes(d.extra) ? c.filter(x => x !== d.extra) : [...c, d.extra]; render(); return; }
   if (d.replaceSyrup && S.extras?.step === "syrup" && replacementSyrups().some(a => a.id === d.replaceSyrup)) {
@@ -2198,8 +2265,15 @@ document.addEventListener("click", async (e) => {
         S.extras = null; render(); break;
       }
       // A drink with add-ons asks «Добавить что-нибудь?» first.
-      if (!extras && !st.decided && addonsFor(item).length) { S.extras = { step: "ask", chosen: [], q: "" }; render(); break; }
+      const offered = addonsFor(item);
+      if (!extras && !st.decided && offered.length && !offered.some(kitchenExtra)) { S.extras = { step: "ask", chosen: [], q: "" }; render(); break; }
       const addons = d.act === "extras-none" ? [] : extras?.chosen || st.addons || [];
+      if (addons.some(id => !offered.some(a => a.id === id))) {
+        st.addons = addons.filter(id => offered.some(a => a.id === id));
+        S.extras = null; render();
+        toast(t("Состав добавок изменился. Проверьте выбор.", "Extras changed. Check your selection.", "配菜已变更，请确认。"));
+        break;
+      }
       addToCart(item, v, st.qty, st.flavor, addons, st);
       st.addons = addons; st.decided = true; S.extras = null;
       render();
@@ -2406,7 +2480,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json?v=2.0.20").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.21").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();

@@ -190,7 +190,7 @@
   // The key changes whenever the owner uploads a replacement.
   const previewNames = new Set();
   const previewIndex = boundedRequest(async signal => {
-    const response = await fetch("./previews/catalog.json?v=2.0.20", { signal });
+    const response = await fetch("./previews/catalog.json?v=2.0.21", { signal });
     if (!response.ok) return;
     const catalog = await response.json();
     if (!catalog || Array.isArray(catalog) || typeof catalog !== "object") return;

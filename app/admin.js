@@ -125,7 +125,7 @@ async function loadAll() {
   const generation = sessionManager.generation;
   const read = (path) => boundedRequest(signal => api(path, { signal }));
   void photoIndex.refresh();
-  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.20", { signal }).then(r => r.json())).then(menu => {
+  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.21", { signal }).then(r => r.json())).then(menu => {
     S.bundled = menu;
     renderCatalogWhenIdle();
   });
@@ -227,7 +227,7 @@ const priceOf = (item, amount, flavor) => (flavor && S.prices[item.id + ":" + fl
 const isCut = (item) => item.variants.some(v => v.unit === "cut");
 const cakeSizes = (row) => cakeSizesAllowed(row.section, row.category, productKind(row.item))
   && row.item.variants.some(variant => variant.unit === "cut" && variant.amount === 1) ? CAKE_DIAMETERS : [];
-const amountText = (item, a) => { const v = item.variants.find(v => v.amount === a); return v.unit === "cut" ? cutText(a) : v.unit === "pc" ? "шт" : a + " " + unitText(v.unit); };
+const amountText = (item, a) => { const v = item.variants.find(v => v.amount === a); return v.unit === "cut" ? cutText(a) : v.unit === "pc" ? "шт" : (v.unit === "g" ? v.nutritionWeightGrams ?? a : a) + " " + unitText(v.unit); };
 
 // ── Shell ───────────────────────────────────────────────────────────────────
 const TABS = [
@@ -607,7 +607,7 @@ function startEdit(id) {
   const it = row.item, cuts = it.variants.every(v => v.unit === "cut") ? it.variants.map(v => v.amount) : null;
   const single = !cuts && it.variants.length === 1 ? it.variants[0] : null;
   S.edit = { id, isNew: false, row, section: row.section, category: row.category, simple: !!(cuts || single),
-    unit: cuts ? "cut" : single?.unit || "g", portions: cuts || [], amount: single && single.unit !== "pc" ? single.amount : "",
+    unit: cuts ? "cut" : single?.unit || "g", portions: cuts || [], amount: single?.unit === "g" ? single.nutritionWeightGrams ?? single.amount : single?.unit === "ml" ? single.amount : "",
     allergens: new Set((single || it.variants[0]).allergens || []), error: null, busy: false };
 }
 function startNew(section, category = "") {
@@ -633,16 +633,28 @@ function readNutrition(fields, prefix) {
   const [kcal, protein, fat, carbs] = values.map(value => Number(value.replace(",", ".")));
   return { kcal: Math.round(kcal), protein, fat, carbs };
 }
-function withNutrition(variant, nutrition) {
+function readWeight(value) {
+  if (value == null || !value.trim()) return null;
+  const grams = Number(value);
+  if (!Number.isInteger(grams) || grams <= 0 || grams > 1000000) throw new Error("Укажите вес в граммах целым положительным числом.");
+  return grams;
+}
+function withNutrition(variant, nutrition, grams = variant.nutritionWeightGrams) {
   const same = nutrition
     ? nutritionFields.every(([key]) => variant.nutrition?.[key] === nutrition[key])
     : variant.nutrition == null;
   const next = { ...variant };
-  if (same) return next;
+  if (same && (grams ?? null) === (variant.nutritionWeightGrams ?? null)) return next;
+  if (grams) next.nutritionWeightGrams = grams;
+  else delete next.nutritionWeightGrams;
   delete next.nutrition;
   delete next.per100;
-  delete next.nutritionEstimated;
-  if (nutrition) next.nutrition = nutrition;
+  if (!same) delete next.nutritionEstimated;
+  if (nutrition) {
+    next.nutrition = nutrition;
+    if (grams) next.per100 = Object.fromEntries(nutritionFields.map(([key]) =>
+      [key, Number((nutrition[key] * 100 / grams).toFixed(key === "kcal" ? 0 : 4))]));
+  }
   return next;
 }
 function renderItemPhotos(edit) {
@@ -699,6 +711,7 @@ function renderFlavors(item, value, busy) {
             return `<label class="f">Цена, ₽${sizes.length > 1 ? " · " + esc(amountText(item, a)) : ""}
               <input class="field" type="number" min="0" id="${esc(id)}" value="${value(id, S.prices[photo]?.[a])}"></label>`;
           }).join("")}
+          ${mochi ? `<label class="f">Вес, г<input class="field" type="number" min="1" id="e-fw-${esc(f.id)}" value="${value("e-fw-" + f.id, f.nutritionWeightGrams)}"></label>` : ""}
           ${hasFlavorNutrition(item) ? nutritionFields.map(([key, label]) => {
             const id = `e-fn-${f.id}-${key}`;
             return `<label class="f">${label}<input class="field" inputmode="decimal" aria-label="${esc(f.name.ru)} · ${label}" id="${esc(id)}" value="${value(id, f.nutrition?.[key])}"></label>`;
@@ -739,6 +752,7 @@ function renderEditor() {
     <label class="f">Состав · русский</label><input class="field" id="e-ingr-ru" value="${v("e-ingr-ru", it?.ingredients?.ru)}">
     <label class="f">Состав · English</label><input class="field" id="e-ingr-en" value="${v("e-ingr-en", it?.ingredients?.en)}">
     ${e.simple ? `<h2>Порция</h2><div class="chips">${units.map(([u, t]) => `<button class="chip ${e.unit === u ? "on" : ""}" data-unit="${u}">${t}</button>`).join("")}</div>
+      ${(e.unit === "cut" || e.unit === "pc" && !isMochi(it)) ? `<label class="f">${e.unit === "cut" ? "Вес целого изделия, г" : "Вес одной штуки, г"}<input class="field" type="number" min="1" id="e-weight" value="${v("e-weight", it?.variants.find(x => x.amount === 1 && x.unit === e.unit)?.nutritionWeightGrams)}"></label>` : ""}
       ${e.unit === "cut" ? `<div class="note">На сколько частей режем (можно несколько):</div><div class="chips" style="margin-top:6px">${CUTS.map(a => `<button class="chip ${e.portions.includes(a) ? "on" : ""}" data-portion="${a}">${cutText(a)}</button>`).join("")}</div>`
         : e.unit !== "pc" ? `<label class="f">${e.unit === "ml" ? "Объём, мл" : "Вес, г"}</label><input class="field" id="e-amount" type="number" min="1" value="${v("e-amount", e.amount)}" style="max-width:160px">` : ""}
       ${e.unit !== "cut" ? `<label class="f">КБЖУ на порцию (если есть)</label><div class="grid3" style="grid-template-columns:repeat(4,1fr)">
@@ -794,6 +808,10 @@ function flavorEdits(item, fields) {
       catch (error) { throw new Error("«" + name.ru + "». " + error.message); }
       if (nutritionFields.some(([key]) => f.nutrition?.[key] !== nutrition?.[key])) change.nutrition = nutrition;
     }
+    if (isMochi(item) && `e-fw-${f.id}` in fields) {
+      const weight = readWeight(fields[`e-fw-${f.id}`]);
+      if ((f.nutritionWeightGrams ?? null) !== weight) change.weight = weight;
+    }
     if (Object.keys(change).length) changes.set(f.id, change);
   }
   if (!changes.size) return null;
@@ -806,7 +824,7 @@ function flavorEdits(item, fields) {
     const updated = flavors.map(f => {
       const change = changes.get(f.id);
       if (!change) return f;
-      const next = "nutrition" in change ? withNutrition(f, change.nutrition) : { ...f };
+      const next = withNutrition(f, "nutrition" in change ? change.nutrition : f.nutrition, change.weight);
       if (change.names) {
         next.name = { ...f.name, ...change.names };
         if (!next.name.zh) delete next.name.zh;
@@ -943,17 +961,27 @@ async function saveItem() {
     } else {
       const allergens = Object.keys(ALLERGENS).filter(k => e.allergens.has(k));
       const mayContain = [...new Set(old.flatMap(v => v.mayContain || []))].filter(a => !e.allergens.has(a));
+      const weight = readWeight(t["e-weight"]);
       const buildVariant = (unit, amount, prefix, suffix = "") => {
         const previous = old.find(v => v.unit === unit && v.amount === amount) || {};
         const fields = suffix ? Object.fromEntries(nutritionFields.map(([key]) => [prefix + key, t[prefix + key + suffix]])) : t;
-        return withNutrition({ ...previous, amount, unit, allergens, mayContain }, readNutrition(fields, prefix));
+        let grams = previous.nutritionWeightGrams;
+        if (unit === "g" && grams) grams = Number(t["e-amount"]);
+        if ((unit === "cut" || unit === "pc") && "e-weight" in t &&
+            (weight || old.some(v => v.unit === unit && v.amount === 1 && v.nutritionWeightGrams))) {
+          grams = weight ? Math.round(weight / amount) : null;
+          if (grams === 0) throw new Error("Проверьте вес целого изделия и размер порции.");
+        }
+        return withNutrition({ ...previous, amount, unit, allergens, mayContain }, readNutrition(fields, prefix), grams);
       };
       if (e.unit === "cut") {
         if (!e.portions.length) throw new Error("Выберите хотя бы одну порцию.");
         variants = CUTS.filter(amount => e.portions.includes(amount)).map(amount => buildVariant("cut", amount, "e-c-", "-" + amount));
       } else {
-        const amount = e.unit === "pc" ? 1 : Number(t["e-amount"]);
-        if (!Number.isInteger(amount) || amount <= 0) throw new Error("Укажите вес или объём целым числом.");
+        const entered = e.unit === "pc" ? 1 : Number(t["e-amount"]);
+        const fixedKey = e.unit === "g" && old.length === 1 && old[0].unit === "g" && old[0].nutritionWeightGrams;
+        const amount = fixedKey ? old[0].amount : entered;
+        if (!Number.isInteger(entered) || entered <= 0 || entered > 1000000) throw new Error("Укажите вес или объём целым числом.");
         variants = [buildVariant(e.unit, amount, "e-n-")];
       }
     }
@@ -1881,11 +1909,12 @@ async function loadAudience() {
 const vlTime = (local) => new Date(local + ":00+10:00").toISOString();
 
 // ── Add-ons ─────────────────────────────────────────────────────────────────
-const ADDON_GROUPS = [["Сироп", "Сиропы"], ["Кордиал", "Кордиалы"], ["Другие добавки", "Другие добавки"]];
+const ADDON_GROUPS = [["Сироп", "Сиропы"], ["Кордиал", "Кордиалы"], ["Кухня", "К блюдам"], ["Другие добавки", "Другие добавки"]];
 const addonGroup = (kind) => {
   const word = kind.trim().toLowerCase().split(/\s+/, 1)[0];
   if (["сироп", "сиропы", "syrup", "syrups"].includes(word)) return "Сироп";
   if (["кордиал", "кордиалы", "cordial", "cordials"].includes(word)) return "Кордиал";
+  if (word === "кухня") return "Кухня";
   return "Другие добавки";
 };
 const addonNameKey = (addon) => addon.name.trim().toLowerCase().replaceAll("ё", "е");
@@ -1917,8 +1946,8 @@ function renderAddonEditor() {
     <label class="f">English · переводится сам</label><input class="field" id="a-name-en" value="${v("a-name-en", a.name_en)}">
     <label class="f">Группа</label><div class="chips">${ADDON_GROUPS.map(([kind, title]) => `<button class="chip ${group === kind ? "on" : ""}" data-kind="${kind}" aria-pressed="${group === kind}">${title}</button>`).join("")}</div>
     <label class="f" for="a-price">Цена, ₽ (0 — бесплатно)</label><input class="field" id="a-price" type="number" min="0" max="10000" step="1" value="${v("a-price", a.price)}" style="max-width:160px">
-    <h2>Где предлагать</h2><p class="note">Целая категория или отдельные напитки. В выбранной категории снимите отметку с напитков, к которым добавка не идёт (эспрессо, ристретто).</p>
-    ${targetPicker(a.targets, "bar")}
+    <h2>Где предлагать</h2><p class="note">Выберите категорию целиком или отдельные позиции. В выбранной категории можно снять отметку с любой позиции.</p>
+    ${targetPicker(a.targets, group === "Кухня" ? "kitchen" : "bar")}
     <div style="margin-top:10px"><button class="chip ${a.hidden ? "on" : ""}" data-act="addon-hidden">Нет в наличии</button></div>
     ${a.error ? `<div class="error">${esc(a.error)}</div>` : ""}
     <div class="row" style="margin-top:16px"><button class="btn" data-act="save-addon">Сохранить</button>${a.id ? `<button class="btn danger" data-act="delete-addon">Удалить</button>` : ""}</div></div>`;
@@ -2252,7 +2281,14 @@ document.addEventListener("click", async (ev) => {
   if (d.expand) { keepForm(S.tab === "promos" ? S.promo : S.addon, S.tab === "promos" ? "p-" : "a-"); (S.expanded ||= new Set()).add(d.expand); return render(); }
   if (d.day) { keepForm(S.promo, "p-"); const n = +d.day; S.promo.days = S.promo.days.includes(n) ? S.promo.days.filter(x => x !== n) : [...S.promo.days, n]; return render(); }
   if (d.kind && S.addon && ADDON_GROUPS.some(([kind]) => kind === d.kind)) {
-    keepForm(S.addon, "a-"); S.addon.kind = d.kind; return render();
+    keepForm(S.addon, "a-");
+    if ((S.addon.kind === "Кухня") !== (d.kind === "Кухня")) {
+      const a = S.addon;
+      a.savedTargets ??= {};
+      a.savedTargets[a.kind === "Кухня" ? "kitchen" : "bar"] = a.targets;
+      a.targets = a.savedTargets[d.kind === "Кухня" ? "kitchen" : "bar"] || [];
+    }
+    S.addon.kind = d.kind; return render();
   }
   if (d.period) { setPeriod(d.period); return loadStats(); }
   switch (d.act) {
