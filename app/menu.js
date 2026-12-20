@@ -1193,10 +1193,32 @@ function renderMenu() {
 }
 
 let categoryJump = null;
+let alignTimer;
+function releaseCategory() {
+  clearTimeout(alignTimer);
+  categoryJump = null;
+}
+for (const event of ["touchstart", "wheel", "pointerdown", "keydown"]) {
+  window.addEventListener(event, releaseCategory, { passive: true });
+}
+
+// Recheck once the scroll settles. Fonts and offers can move the heading mid-jump.
+function alignCategory() {
+  if (!categoryJump) return;
+  clearTimeout(alignTimer);
+  alignTimer = setTimeout(() => {
+    const target = document.getElementById(categoryJump.id);
+    if (!target || pageScrollBeforeSheet != null) return releaseCategory();
+    const offset = target.getBoundingClientRect().top - parseFloat(getComputedStyle(target).scrollMarginTop);
+    if (Math.abs(offset) > 1) target.scrollIntoView({ block: "start", behavior: "instant" });
+    categoryJump.at = window.scrollY;
+    syncCategory();
+  }, 120);
+}
 function syncCategory(reveal = false) {
   if (pageScrollBeforeSheet != null) return;
   const rail = $app.querySelector(".page.wide > .chips");
-  if (!rail?.childElementCount) { categoryJump = null; return; }
+  if (!rail?.childElementCount) return releaseCategory();
   const headings = rail.parentElement.querySelectorAll(".heading[id^='cat-']");
   const edge = parseFloat(getComputedStyle(headings[0]).scrollMarginTop);
   const remaining = document.documentElement.scrollHeight - document.documentElement.clientHeight - window.scrollY;
@@ -1204,12 +1226,10 @@ function syncCategory(reveal = false) {
   let index = 0;
   while (index + 1 < headings.length && headings[index + 1].getBoundingClientRect().top <= edge + 1) index++;
 
-  // Держим выбранный чип, пока движемся к нему. У коротких разделов внизу одна точка прокрутки.
   if (categoryJump) {
     const target = Array.from(headings).findIndex(h => h.id === categoryJump.id);
-    const distance = target < 0 ? Infinity : Math.abs(Math.min(remaining, headings[target].getBoundingClientRect().top - edge));
-    if (target < 0 || distance > categoryJump.distance + 1 || (!bottom && distance <= 1)) categoryJump = null;
-    else { index = target; categoryJump.distance = distance; }
+    if (target < 0) releaseCategory();
+    else index = target;
   }
   if (bottom && !categoryJump) index = headings.length - 1;
 
@@ -1224,7 +1244,11 @@ function syncCategory(reveal = false) {
     rail.scrollLeft += (rect.left + rect.right - bounds.left - bounds.right) / 2;
   }
 }
-window.addEventListener("scroll", () => syncCategory(), { passive: true });
+window.addEventListener("scroll", () => {
+  if (categoryJump?.at != null && Math.abs(window.scrollY - categoryJump.at) > 1) releaseCategory();
+  if (categoryJump && categoryJump.at == null) alignCategory();
+  syncCategory();
+}, { passive: true });
 function packFlavors() {
   for (const group of document.querySelectorAll(".wrap.flavors")) {
     const gap = parseFloat(getComputedStyle(group).columnGap) || 0;
@@ -1247,13 +1271,7 @@ function packFlavors() {
   }
 }
 window.addEventListener("resize", () => { syncCategory(true); packFlavors(); });
-document.fonts?.addEventListener("loadingdone", () => { syncCategory(); packFlavors(); });
-// A user can interrupt a smooth jump before its target reaches the header.
-window.addEventListener("scrollend", () => {
-  if (categoryJump?.distance > 1) categoryJump = null;
-  syncCategory();
-});
-
+document.fonts?.addEventListener("loadingdone", () => { alignCategory(); syncCategory(); packFlavors(); });
 function installHint() {
   const standalone = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
@@ -1890,6 +1908,7 @@ function render() {
   const modal = promoSheet || $app.querySelector(".extras") || itemSheet;
   for (const child of $app.children) child.inert = Boolean(modal && child !== modal);
   syncPageScroll(itemSheet || S.pay || promoSheet, keepScroll);
+  alignCategory();
   syncCategory();
   const street = document.getElementById("c-street");
   if (street) {
@@ -2157,9 +2176,10 @@ document.addEventListener("click", async (e) => {
     S.promoPostId = d.promoPost; render(); document.getElementById("promo-post-title")?.focus({ preventScroll: true }); return;
   }
   if (d.item) { openItemDetail(d.item, b); return; }
-  if (d.section) { categoryJump = null; S.section = d.section; render(); return; }
+  if (d.section) { releaseCategory(); S.section = d.section; render(); return; }
   if (d.cat) {
-    categoryJump = { id: "cat-" + d.cat, distance: Infinity };
+    categoryJump = { id: "cat-" + d.cat };
+    alignCategory();
     document.getElementById(categoryJump.id)?.scrollIntoView({ behavior: "smooth" });
     syncCategory(true);
     return;
