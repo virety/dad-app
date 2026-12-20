@@ -125,7 +125,7 @@ async function loadAll() {
   const generation = sessionManager.generation;
   const read = (path) => boundedRequest(signal => api(path, { signal }));
   void photoIndex.refresh();
-  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.19", { signal }).then(r => r.json())).then(menu => {
+  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.20", { signal }).then(r => r.json())).then(menu => {
     S.bundled = menu;
     renderCatalogWhenIdle();
   });
@@ -641,6 +641,7 @@ function withNutrition(variant, nutrition) {
   if (same) return next;
   delete next.nutrition;
   delete next.per100;
+  delete next.nutritionEstimated;
   if (nutrition) next.nutrition = nutrition;
   return next;
 }

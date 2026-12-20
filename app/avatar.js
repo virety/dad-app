@@ -30,6 +30,7 @@ function createAvatarEditor({ t, session, userID, render }) {
       : path ? t("Сменить фото", "Change photo", "更换头像") : t("Добавить фото", "Add photo", "添加头像");
     return `<button type="button" class="profile-photo link" data-act="avatar" ${busy ? "disabled" : ""}>
       <span>${path ? `<img src="${esc(avatarUrl(path))}" alt="">` : "DAD"}</span>${label}</button>
+      <p class="note">${t("Фото доступно всем, у кого есть ссылка. Загружайте только фото, которым готовы поделиться.", "Anyone with the link can view your photo. Only upload a photo you are happy to share.", "拥有链接的人都可以查看头像。请仅上传愿意分享的照片。")}</p>
       ${error ? `<p role="alert" class="warn">${error}</p>` : ""}`;
   }
   function pick() {

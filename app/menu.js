@@ -373,7 +373,11 @@ function merge() {
     if (whole && section.id === "desserts" && !hasNutrition(whole.nutrition)) {
       const slice = item.variants.filter(v => v.unit === "cut" && v.amount > 1 && hasNutrition(v.nutrition))
         .sort((a, b) => a.amount - b.amount)[0];
-      if (slice) whole.nutrition = multiplyNutrition(slice.nutrition, slice.amount);
+      if (slice) {
+        whole.nutrition = multiplyNutrition(slice.nutrition, slice.amount);
+        whole.nutritionEstimated = slice.nutritionEstimated;
+        whole.per100 ??= slice.per100;
+      }
     }
     if (!whole || section.id !== "desserts" || !CAKE_CATEGORIES.has(customCategories.get(item.id) || category.id) || CAKE_EXCLUSIONS.has(catalogId(item.id))) continue;
     const wholePrice = whole.price ?? item.price ?? null;
@@ -381,6 +385,7 @@ function merge() {
       if (item.variants.some(v => v.amount === amount)) continue;
       item.variants.push({ amount, unit: "diameter", price: wholePrice == null ? null : wholePrice * cakeMultiplier(amount),
         nutrition: multiplyNutrition(whole.nutrition, cakeMultiplier(amount)), per100: whole.per100,
+        nutritionEstimated: whole.nutritionEstimated,
         allergens: whole.allergens, mayContain: whole.mayContain });
     }
   }
@@ -711,7 +716,7 @@ function cartNutrition() {
     const portion = portionNutrition(nutritionSource(item, variant, l.flavor), excluded);
     if (!portion) { incomplete = true; continue; }
     count++;
-    estimate ||= excluded.length > 0;
+    estimate ||= excluded.length > 0 || variant?.nutritionEstimated === true;
     for (const key of NUTRIENTS) total[key] += portion[key] * l.quantity;
   }
   if (!count) return null;
@@ -1095,7 +1100,7 @@ function itemRow(item) {
   const v = defVariant(item), ok = itemAvailable(item);
   const source = nutritionSource(item, v, null, true);
   const facts = hasNutrition(source?.nutrition)
-    ? (source.average ? "≈ " : "") + kbju(source.nutrition) : missingNutrition(item);
+    ? (source.average || source.nutritionEstimated ? "≈ " : "") + kbju(source.nutrition) : missingNutrition(item);
   const { p, promo, fullP, from } = menuPrice(item, v, ok);
   const sizes = isCut(item) ? offeredVariants(item).filter(v => v.unit === "cut").map(v => cutText(v.amount)).join(" · ")
     : [...new Set(item.variants.map(v => v.amount))].join(" / ") + " " + unit(v.unit);
@@ -1293,6 +1298,7 @@ function renderItem() {
   const per100 = perHundred(v, source, nutrition, excluded);
   const factsTitle = source?.average
     ? (source.partial ? t("Среднее по вкусам с данными", "Average of flavors with data", "有营养数据的口味平均值") : t("Среднее по вкусам", "Flavor average", "各口味平均值"))
+    : source?.nutritionEstimated ? t("Примерная пищевая ценность", "Estimated nutrition", "估算营养成分")
     : t("Пищевая ценность", "Nutrition", "营养成分");
   const chosenExtra = addonsFor(item).filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
   const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null;
@@ -1332,8 +1338,8 @@ function renderItem() {
           return `<button class="chip word-chip word-label ${f.id === st.flavor ? "on" : ""}" data-flavor="${esc(f.id)}" ${available(item.id, f.id, v) ? "" : "disabled"}>${productText(L(f.name))}${sp != null ? " · " + price(sp) : ""}</button>`; }).join("")}</div>`).join("")}` : ""}
       ${renderCustomization(v, st)}
       ${nutrition ? `<div class="label">${factsTitle}</div><div class="table facts">
-        <div><span>${t("На порцию", "Per serving", "每份")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length || source.average ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
-        ${hasNutrition(per100) ? `<div><span>${v.unit === "ml" ? t("На 100 мл", "Per 100 ml", "每100毫升") : t("На 100 г", "Per 100 g", "每100克")}</span><b>${excluded.length || source.average ? "≈ " : ""}${kbju(per100)}</b></div>` : ""}</div>
+        <div><span>${t("На порцию", "Per serving", "每份")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length || source.average || source.nutritionEstimated ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
+        ${hasNutrition(per100) ? `<div><span>${v.unit === "ml" ? t("На 100 мл", "Per 100 ml", "每100毫升") : t("На 100 г", "Per 100 g", "每100克")}</span><b>${excluded.length || source.average || source.nutritionEstimated ? "≈ " : ""}${kbju(per100)}</b></div>` : ""}</div>
         <div class="note">${t("Ккал / Б / Ж / У", "Kcal / P / F / C", "千卡 / 蛋白 / 脂肪 / 碳水")}</div>`
         : `<p class="note">${excluded.length ? t("КБЖУ для этого состава пока нет. ", "Nutrition for these options is unavailable. ", "暂无此组合的营养信息。") : ""}${missingNutrition(item)}</p>`}
       <div class="label">${t("Аллергены", "Allergens")}</div>
@@ -1365,6 +1371,7 @@ function accountForm() {
   return `<div class="stack">
     <div class="wrap"><button class="chip ${a.mode === "signin" ? "on" : ""}" data-act="signin-mode">${t("Вход", "Sign in")}</button>
       <button class="chip ${a.mode === "register" ? "on" : ""}" data-act="register-mode">${t("Регистрация", "Register")}</button></div>
+    ${privacyLink()}
     ${signingIn ? `<input class="field" id="a-phone" autocapitalize="off" autocomplete="username" placeholder="${t("Телефон или логин", "Phone or login")}" value="${esc(a.phone)}">`
       : !S.bot ? `<p class="note warn">${t("Подтверждение номера через Telegram сейчас недоступно. Попробуйте чуть позже.", "Phone verification through Telegram is unavailable. Please try again later.")}</p>`
       : !checked ? `<div style="font-weight:600;font-size:14px">${a.mode === "reset" ? t("Чтобы задать новый пароль, подтвердите номер в Telegram: бот DAD попросит поделиться номером.", "To set a new password, confirm your phone in Telegram: the DAD bot asks you to share it.")
@@ -1375,7 +1382,6 @@ function accountForm() {
     ${a.mode === "register" && fields ? `<input class="field" id="a-name" autocomplete="given-name" placeholder="${t("Имя", "Name")}" value="${esc(a.name)}">` : ""}
     ${fields ? `<input class="field" id="a-pass" type="password" autocomplete="${a.mode === "signin" ? "current-password" : "new-password"}" placeholder="${a.mode === "reset" ? t("Новый пароль (от 6 символов)", "New password (6+ characters)") : t("Пароль (от 6 символов)", "Password (6+ characters)")}" data-mode="${a.mode}">` : ""}
     ${a.error ? `<div class="warn small" style="font-weight:600">${esc(a.error)}</div>` : ""}
-    ${privacyLink()}
     ${fields ? `<button class="btn" data-act="auth" ${ok && !a.busy ? "" : "disabled"}>${a.busy ? "…" : a.mode === "signin" ? t("Войти", "Sign in") : a.mode === "register" ? t("Создать аккаунт", "Create account") : t("Сохранить пароль и войти", "Save password and sign in")}</button>` : ""}
     ${a.mode === "signin" && S.bot ? `<a class="btn line" href="https://t.me/${esc(S.bot)}?start=reset" target="_blank" rel="noopener">${t("Забыли пароль?", "Forgot the password?")}</a>
       <div class="note">${t("Откроется Telegram: бот DAD попросит поделиться номером и написать новый пароль. Потом войдите здесь с новым паролем.",
@@ -1441,6 +1447,7 @@ function renderDessertPush() {
         localOnly: t("Уведомления на этом устройстве отключены.", "Notifications are off on this device."),
       }[p.issue];
   return `<section class="dessert-push stack"><div class="heading"><h2>${heading}</h2></div>
+    ${!p.subscription && ready && !denied ? `<p class="note">${t("Нажимая «Включить уведомления», я соглашаюсь получать рекламу новых десертов DAD. Отключить её можно здесь.", "By turning on notifications, I agree to receive ads for new DAD desserts. I can turn them off here.", "开启通知即表示我同意接收 DAD 新甜品广告。我可以随时在此关闭。")}</p>` : ""}
     ${message ? `<p class="note" role="status">${message}</p>` : ""}
     <button class="btn line" data-act="dessert-push" ${p.busy || denied || (!ready && !p.issue) ? "disabled" : ""}>${p.busy ? "…" : action}</button></section>`;
 }
@@ -1646,6 +1653,7 @@ function renderCheckout() {
     : deliveryAddressTooLong(address) ? t("Сократите адрес и детали доставки до 200 символов.", "Shorten the address and delivery details to 200 characters.") : null;
   const ok = !reason && c.name.trim() && (!pre || slot) && (!delivery || address);
   return `${heading}<div class="stack" style="margin-top:12px">
+    ${privacyLink()}
     <input class="field" id="c-name" placeholder="${t("Ваше имя", "Your name")}" value="${esc(c.name)}">
     <div class="note">${t("Телефон", "Phone")}: ${esc(phoneText(guestPhone()))} · ${t("бариста позвонит, если с заказом что-то не так", "the barista calls if something is wrong")}</div>
     <textarea class="field" id="c-comment" rows="2" placeholder="${t("Комментарий (необязательно)", "Comment (optional)")}">${esc(c.comment)}</textarea>
@@ -2398,7 +2406,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json?v=2.0.19").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.20").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();

@@ -5,18 +5,19 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' https://dmuhzirtkdbklperdzrz.supabase.co https://api.mymemory.translated.net; img-src 'self' blob: data: https://dmuhzirtkdbklperdzrz.supabase.co">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#FAF7F1">
 <title>DAD Админка</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="icon-180.png">
 <link rel="preconnect" href="https://dmuhzirtkdbklperdzrz.supabase.co" crossorigin>
-<link rel="preload" href="./previews/catalog.json?v=2.0.19" as="fetch" crossorigin>
+<link rel="preload" href="./previews/catalog.json?v=2.0.20" as="fetch" crossorigin>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <style>
   :root {
     --blue: #28369A; --tint: #EEF0FA; --muted: #7F86BC; --rule: #C9CDEA; --hair: rgba(40,54,154,.15);
-    --warn: #C8551E; --ok: #2E7D4F; --bg: #FFFFFF; --side: #F6F7FC;
+    --warn: #C8551E; --ok: #2E7D4F; --bg: #FAF7F1; --side: #F6F7FC;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--blue); font-family: Montserrat, system-ui, sans-serif; font-size: 14px; line-height: 1.4; }
@@ -196,6 +197,7 @@
   }
   @page pastry-act { size: A4 portrait; margin: 15mm; }
   @media print {
+    :root { --bg: #FFFFFF; }
     .pastry-act-toolbar { display: none; }
     .pastry-act-preview { max-width: none; margin: 0; padding: 0; }
     .pastry-act-document { color: #000; }
@@ -224,7 +226,7 @@
   </div>
 </dialog>
 <div id="root"></div>
-<script src="./common.js?v=2.0.19"></script>
-<script src="./admin.js?v=2.0.19"></script>
+<script src="./common.js?v=2.0.20"></script>
+<script src="./admin.js?v=2.0.20"></script>
 </body>
 </html>
