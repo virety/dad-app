@@ -86,7 +86,7 @@ const S = {
   checkout: { name: store.get("name", ""), comment: "", later: false, day: 0, slot: null,
     fulfillment: "pickup", address: store.get("deliveryAddress", null) || migrateDeliveryAddress(store.get("address", "")),
     payment: store.get("payment", "card") === "cash" ? "cash" : "card", sbpEarlyAccess: false, busy: false, error: null },
-  account: { mode: "signin", phone: "", name: "", password: "", busy: false, error: null, attempt: null },
+  account: { mode: "signin", phone: "", name: "", busy: false, error: null, attempt: null },
   streets: [], streetPicker: { open: false, index: -1 },
   dessertPush: { registration: null, key: null, subscription: null, busy: false, issue: null, pendingItem: null },
   bot: null,  // Telegram bot that confirms phones (settings telegram_bot), once phone_check is on
@@ -286,7 +286,16 @@ const isMochi = id => ["mochi", "c1795649043"].includes(catalogId(id));
 const requiresFlavor = id => catalogId(id) === RICH_JUICE || isMochi(id);
 const validFlavor = (item, id) => !!item?.flavors?.some(f => f.id === id);
 const bottledDrinks = new Set([RICH_JUICE, "water-sparkling", "water-still", "rich-soda"]);
+const privacyLink = () => `<a href="../privacy.html" target="_blank" rel="noopener" class="note" style="display:block;margin:12px 0;color:inherit">${t("Политика конфиденциальности", "Privacy policy", "隐私政策")}</a>`;
 const itemSections = new WeakMap();
+function inheritComponent(component, original) {
+  component.weightGrams ??= original.weightGrams;
+  if (!component.nutrition && original.nutrition) {
+    component.nutrition = original.nutrition;
+    component.estimated = original.estimated;
+  }
+}
+
 /** Same merge as CafeMenu.merged in the apps: admin edits replace bundled items, new ones go to «Новинки». */
 function merge() {
   const m = structuredClone(S.bundled);
@@ -299,8 +308,17 @@ function merge() {
     for (const variant of item.variants || []) {
       const base = original?.variants.find(v => v.amount === variant.amount && v.unit === variant.unit
         && (v.milk ?? null) === (variant.milk ?? null));
-      if (base?.removableSauce) variant.removableSauce ??= base.removableSauce;
-      if (base?.removableIngredients) variant.removableIngredients ??= base.removableIngredients;
+      if (!base) continue;
+      variant.nutritionWeightGrams ??= base.nutritionWeightGrams;
+      variant.removableSauce ??= base.removableSauce;
+      if (base.removableSauce?.name?.ru && variant.removableSauce?.name?.ru === base.removableSauce.name.ru) {
+        inheritComponent(variant.removableSauce, base.removableSauce);
+      }
+      variant.removableIngredients ??= base.removableIngredients;
+      for (const component of eligibleIngredients(variant)) {
+        const original = eligibleIngredients(base).find(x => x.id === component.id);
+        if (original) inheritComponent(component, original);
+      }
       if (catalogId(item.id) === "bowl-tuna") {
         const sauce = base?.removableIngredients?.find(ingredient => ingredient.id === "kikkoman");
         if (sauce && !variant.removableIngredients?.some(ingredient => ingredient.id === sauce.id)) variant.removableIngredients.push(sauce);
@@ -674,6 +692,15 @@ function portionNutrition(source, excluded) {
   const base = source?.nutrition;
   if (!hasNutrition(base) || excluded.some(component => !hasNutrition(component.nutrition))) return null;
   return Object.fromEntries(NUTRIENTS.map(key => [key, Math.max(0, excluded.reduce((left, component) => left - component.nutrition[key], base[key]))]));
+}
+function perHundred(variant, source, portion, excluded) {
+  if (!excluded.length) return source?.per100;
+  if (!portion || variant.unit !== "g" || excluded.some(c => !(c.weightGrams > 0))) return null;
+  const grams = excluded.reduce((left, c) => left - c.weightGrams, variant.nutritionWeightGrams ?? variant.amount);
+  if (!(grams > 0)) return null;
+  const result = Object.fromEntries(NUTRIENTS.map(k => [k, portion[k] * 100 / grams]));
+  result.kcal = Math.round(result.kcal);
+  return result;
 }
 function cartNutrition() {
   let incomplete = false, estimate = false, count = 0;
@@ -1263,6 +1290,7 @@ function renderItem() {
   const excluded = excludedComponents(v, st);
   const source = nutritionSource(item, v, st.flavor, true);
   const nutrition = portionNutrition(source, excluded);
+  const per100 = perHundred(v, source, nutrition, excluded);
   const factsTitle = source?.average
     ? (source.partial ? t("Среднее по вкусам с данными", "Average of flavors with data", "有营养数据的口味平均值") : t("Среднее по вкусам", "Flavor average", "各口味平均值"))
     : t("Пищевая ценность", "Nutrition", "营养成分");
@@ -1305,7 +1333,7 @@ function renderItem() {
       ${renderCustomization(v, st)}
       ${nutrition ? `<div class="label">${factsTitle}</div><div class="table facts">
         <div><span>${t("На порцию", "Per serving", "每份")}${excluded.length ? "" : ` (${v.unit === "cut" ? cutText(v.amount) : v.unit === "pc" ? "1 " + unit("pc") : v.amount + " " + unit(v.unit)})`}</span><b>${excluded.length || source.average ? "≈ " : ""}${kbju({ ...nutrition, kcal: Math.round(nutrition.kcal) })}</b></div>
-        ${!excluded.length && hasNutrition(source.per100) ? `<div><span>${v.unit === "ml" ? t("На 100 мл", "Per 100 ml", "每100毫升") : t("На 100 г", "Per 100 g", "每100克")}</span><b>${source.average ? "≈ " : ""}${kbju(source.per100)}</b></div>` : ""}</div>
+        ${hasNutrition(per100) ? `<div><span>${v.unit === "ml" ? t("На 100 мл", "Per 100 ml", "每100毫升") : t("На 100 г", "Per 100 g", "每100克")}</span><b>${excluded.length || source.average ? "≈ " : ""}${kbju(per100)}</b></div>` : ""}</div>
         <div class="note">${t("Ккал / Б / Ж / У", "Kcal / P / F / C", "千卡 / 蛋白 / 脂肪 / 碳水")}</div>`
         : `<p class="note">${excluded.length ? t("КБЖУ для этого состава пока нет. ", "Nutrition for these options is unavailable. ", "暂无此组合的营养信息。") : ""}${missingNutrition(item)}</p>`}
       <div class="label">${t("Аллергены", "Allergens")}</div>
@@ -1333,7 +1361,7 @@ function accountForm() {
   const a = S.account, signingIn = a.mode === "signin";
   const checked = a.attempt?.phone;
   const fields = signingIn || Boolean(S.bot && checked);
-  const ok = signingIn || (fields && a.password.length >= 6 && (a.mode !== "register" || a.name.trim()));
+  const ok = signingIn || (fields && (document.getElementById("a-pass")?.value.length ?? 0) >= 6 && (a.mode !== "register" || a.name.trim()));
   return `<div class="stack">
     <div class="wrap"><button class="chip ${a.mode === "signin" ? "on" : ""}" data-act="signin-mode">${t("Вход", "Sign in")}</button>
       <button class="chip ${a.mode === "register" ? "on" : ""}" data-act="register-mode">${t("Регистрация", "Register")}</button></div>
@@ -1345,8 +1373,9 @@ function accountForm() {
         ${a.attempt ? `<div class="note">${t("Ждём подтверждения… Нажмите в боте «Поделиться номером» и вернитесь сюда.", "Waiting… Tap “Share phone number” in the bot and come back here.")}</div>` : ""}`
       : `<div style="font-weight:700">✓ ${t("Номер подтверждён:", "Phone confirmed:")} ${esc(phoneText(checked))}</div>`}
     ${a.mode === "register" && fields ? `<input class="field" id="a-name" autocomplete="given-name" placeholder="${t("Имя", "Name")}" value="${esc(a.name)}">` : ""}
-    ${fields ? `<input class="field" id="a-pass" type="password" autocomplete="${a.mode === "signin" ? "current-password" : "new-password"}" placeholder="${a.mode === "reset" ? t("Новый пароль (от 6 символов)", "New password (6+ characters)") : t("Пароль (от 6 символов)", "Password (6+ characters)")}" value="${esc(a.password)}">` : ""}
+    ${fields ? `<input class="field" id="a-pass" type="password" autocomplete="${a.mode === "signin" ? "current-password" : "new-password"}" placeholder="${a.mode === "reset" ? t("Новый пароль (от 6 символов)", "New password (6+ characters)") : t("Пароль (от 6 символов)", "Password (6+ characters)")}" data-mode="${a.mode}">` : ""}
     ${a.error ? `<div class="warn small" style="font-weight:600">${esc(a.error)}</div>` : ""}
+    ${privacyLink()}
     ${fields ? `<button class="btn" data-act="auth" ${ok && !a.busy ? "" : "disabled"}>${a.busy ? "…" : a.mode === "signin" ? t("Войти", "Sign in") : a.mode === "register" ? t("Создать аккаунт", "Create account") : t("Сохранить пароль и войти", "Save password and sign in")}</button>` : ""}
     ${a.mode === "signin" && S.bot ? `<a class="btn line" href="https://t.me/${esc(S.bot)}?start=reset" target="_blank" rel="noopener">${t("Забыли пароль?", "Forgot the password?")}</a>
       <div class="note">${t("Откроется Telegram: бот DAD попросит поделиться номером и написать новый пароль. Потом войдите здесь с новым паролем.",
@@ -1362,13 +1391,13 @@ function renderAccount() {
       : t("Вы вошли", "Signed in")}: ${esc(S.session.email?.replace("@dad.cafe", "") || S.session.name)}</div>
       ${S.role ? `<a class="btn" href="admin.html">${t("Открыть админку", "Open the admin")}</a>`
         : `<button class="btn line" data-act="staff-check">${t("Проверить доступ сотрудника", "Check staff access")}</button>`}
-      <button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button></div></div>`;
+      ${privacyLink()}<button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button></div></div>`;
   if (!phone) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1><div style="margin-top:16px">${accountForm()}</div>${renderDessertPush()}</div>`;
   return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
     ${avatar?.row() || ""}
     <div class="table" style="margin-top:16px"><div><span>${t("Телефон", "Phone")}</span><b>${esc(phoneText(phone))}</b></div>
       <div><span>${t("Имя", "Name")}</span><b>${esc(S.session.name)}</b></div></div>
-    <button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button>
+    ${privacyLink()}<button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button>
     ${renderDessertPush()}
     <div class="heading"><h2>${t("Мои заказы", "My orders")}</h2></div>
     ${S.history.length ? S.history.map(o => {
@@ -1774,7 +1803,10 @@ function render() {
         && from.alt === to.alt && from.className === to.className) &&
       !(from.id === "qr" && from.dataset.link === to.dataset.link) && !from.isEqualNode(to) });
   } else {
+    const previous = document.getElementById("a-pass");
     $app.innerHTML = html;
+    const field = document.getElementById("a-pass");
+    if (field && previous?.dataset.mode === field.dataset.mode) field.value = previous.value;
     if (focus) { const el = document.getElementById(focus); if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(caret, caret); } catch {} } }
     const sheet = document.getElementById("sheet");
     if (sheet && sheetScroll != null) sheet.scrollTop = sheetScroll;
@@ -1836,7 +1868,9 @@ const errorText = (e) => ({
 }[e.code] || t("Не получилось, попробуйте ещё раз", "Something went wrong, please try again"));
 
 function setAccountMode(mode) {
-  S.account = { ...S.account, mode, attempt: null, password: "", busy: false, error: null };
+  const input = document.getElementById("a-pass");
+  if (input) input.value = "";
+  S.account = { ...S.account, mode, attempt: null, busy: false, error: null };
 }
 
 function retryPhoneCheck(account) {
@@ -1959,7 +1993,7 @@ const onField = (e) => {
     if (e.target.value !== S.account.phone) e.target.value = S.account.phone;
   }
   else if (id === "a-name") { S.account.name = v; render(); }
-  else if (id === "a-pass") { S.account.password = v; render(); }
+  else if (id === "a-pass") render();
   else if (id === "c-name") { S.checkout.name = v; store.set("name", v); render(); }
   else if (id === "c-comment") { S.checkout.comment = v; }
   else if (DELIVERY_FIELDS[id]) {
@@ -2196,9 +2230,8 @@ document.addEventListener("click", async (e) => {
       }
       // Safari may fill these fields without an input event.
       a.phone = document.getElementById("a-phone")?.value ?? a.phone;
-      a.password = document.getElementById("a-pass")?.value || a.password;
+      const password = document.getElementById("a-pass")?.value ?? "";
       const name = (document.getElementById("a-name")?.value ?? a.name).trim();
-      const password = a.password;
       if (mode === "signin" && (!a.phone.trim() || !password)) { a.error = t("Введите телефон или логин и пароль", "Enter the phone or login and the password"); render(); break; }
       a.busy = true; a.error = null; render();
       const generation = sessionManager.generation;
@@ -2242,7 +2275,7 @@ document.addEventListener("click", async (e) => {
       a.busy = false; render(); break;
     }
     case "avatar": avatar?.pick(); break;
-    case "signout": saveSession(null); render(); break;
+    case "signout": sessionManager.signOut(); render(); break;
     case "place": {
       if (c.busy || !guestPhone() || S.paused) break;
       if (S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0) { render(); break; }
@@ -2365,7 +2398,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json?v=2.0.18").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.19").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();

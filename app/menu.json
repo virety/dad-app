@@ -58,7 +58,8 @@
                       "protein": 5.5,
                       "fat": 28.6,
                       "carbs": 1.4
-                    }
+                    },
+                    "weightGrams": 60
                   },
                   "removableIngredients": [
                     {
@@ -67,9 +68,18 @@
                         "ru": "Яйца",
                         "en": "Eggs",
                         "zh": "鸡蛋"
+                      },
+                      "weightGrams": 100,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 150,
+                        "protein": 12.57,
+                        "fat": 10.06,
+                        "carbs": 0.92
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 272
                 }
               ],
               "description": {
@@ -120,7 +130,8 @@
                       "protein": 5.5,
                       "fat": 28.6,
                       "carbs": 1.4
-                    }
+                    },
+                    "weightGrams": 60
                   },
                   "removableIngredients": [
                     {
@@ -129,9 +140,18 @@
                         "ru": "Яйца",
                         "en": "Eggs",
                         "zh": "鸡蛋"
+                      },
+                      "weightGrams": 100,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 150,
+                        "protein": 12.57,
+                        "fat": 10.06,
+                        "carbs": 0.92
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 297
                 }
               ],
               "description": {
@@ -183,7 +203,8 @@
                       "protein": 2.9,
                       "fat": 15.6,
                       "carbs": 2.1
-                    }
+                    },
+                    "weightGrams": 50
                   },
                   "removableIngredients": [
                     {
@@ -192,9 +213,18 @@
                         "ru": "Яйца",
                         "en": "Eggs",
                         "zh": "鸡蛋"
+                      },
+                      "weightGrams": 100,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 150,
+                        "protein": 12.57,
+                        "fat": 10.06,
+                        "carbs": 0.92
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 351
                 }
               ],
               "description": {
@@ -242,9 +272,18 @@
                         "ru": "Яйца",
                         "en": "Eggs",
                         "zh": "鸡蛋"
+                      },
+                      "weightGrams": 100,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 150,
+                        "protein": 12.57,
+                        "fat": 10.06,
+                        "carbs": 0.92
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 290
                 }
               ],
               "description": {
@@ -286,8 +325,10 @@
                     "name": {
                       "ru": "Сливочный крем",
                       "en": "Cream topping"
-                    }
-                  }
+                    },
+                    "weightGrams": 30
+                  },
+                  "nutritionWeightGrams": 420
                 }
               ],
               "description": {
@@ -337,8 +378,10 @@
                       "protein": 3.5,
                       "fat": 18.7,
                       "carbs": 2.5
-                    }
-                  }
+                    },
+                    "weightGrams": 60
+                  },
+                  "nutritionWeightGrams": 337
                 }
               ],
               "description": {
@@ -535,7 +578,8 @@
                       "ru": "Соус из голубой матчи",
                       "en": "Blue matcha sauce"
                     }
-                  }
+                  },
+                  "nutritionWeightGrams": 197
                 }
               ],
               "description": {
@@ -584,7 +628,8 @@
                       "protein": 2.2,
                       "fat": 17.6,
                       "carbs": 2.1
-                    }
+                    },
+                    "weightGrams": 50
                   },
                   "removableIngredients": [
                     {
@@ -593,9 +638,18 @@
                         "ru": "Яйца",
                         "en": "Eggs",
                         "zh": "鸡蛋"
+                      },
+                      "weightGrams": 100,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 150,
+                        "protein": 12.57,
+                        "fat": 10.06,
+                        "carbs": 0.92
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 338
                 }
               ],
               "description": {
@@ -660,8 +714,10 @@
                       "protein": 4.7,
                       "fat": 33.9,
                       "carbs": 1.3
-                    }
-                  }
+                    },
+                    "weightGrams": 60
+                  },
+                  "nutritionWeightGrams": 320
                 }
               ],
               "description": {
@@ -714,8 +770,10 @@
                       "protein": 4.7,
                       "fat": 33.9,
                       "carbs": 1.3
-                    }
-                  }
+                    },
+                    "weightGrams": 60
+                  },
+                  "nutritionWeightGrams": 300
                 }
               ],
               "description": {
@@ -764,7 +822,8 @@
                       "protein": 0.3,
                       "fat": 35.4,
                       "carbs": 6.7
-                    }
+                    },
+                    "weightGrams": 50
                   },
                   "removableIngredients": [
                     {
@@ -773,9 +832,18 @@
                         "ru": "Тыквенные семечки",
                         "en": "Pumpkin seeds",
                         "zh": "南瓜籽"
+                      },
+                      "weightGrams": 3,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 17,
+                        "protein": 0.9069,
+                        "fat": 1.4715,
+                        "carbs": 0.3213
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 384
                 }
               ],
               "description": {
@@ -823,7 +891,8 @@
                       "protein": 1.8,
                       "fat": 17.8,
                       "carbs": 0.8
-                    }
+                    },
+                    "weightGrams": 30
                   },
                   "removableIngredients": [
                     {
@@ -832,9 +901,18 @@
                         "ru": "Кедровые орехи",
                         "en": "Pine nuts",
                         "zh": "松子"
+                      },
+                      "weightGrams": 10,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 67,
+                        "protein": 1.369,
+                        "fat": 6.837,
+                        "carbs": 1.308
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 290
                 }
               ],
               "description": {
@@ -900,7 +978,8 @@
                       "protein": 0.8,
                       "fat": 12.6,
                       "carbs": 6.0
-                    }
+                    },
+                    "weightGrams": 30
                   },
                   "removableIngredients": [
                     {
@@ -909,9 +988,18 @@
                         "ru": "Кунжут",
                         "en": "Sesame",
                         "zh": "芝麻"
+                      },
+                      "weightGrams": 3,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 17,
+                        "protein": 0.5319,
+                        "fat": 1.4901,
+                        "carbs": 0.7035
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 327
                 }
               ],
               "description": {
@@ -966,7 +1054,8 @@
                       "protein": 0.8,
                       "fat": 12.6,
                       "carbs": 6.0
-                    }
+                    },
+                    "weightGrams": 30
                   },
                   "removableIngredients": [
                     {
@@ -975,9 +1064,18 @@
                         "ru": "Кунжут",
                         "en": "Sesame",
                         "zh": "芝麻"
+                      },
+                      "weightGrams": 3,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 17,
+                        "protein": 0.5319,
+                        "fat": 1.4901,
+                        "carbs": 0.7035
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 318
                 }
               ],
               "description": {
@@ -1032,7 +1130,8 @@
                       "protein": 0.8,
                       "fat": 12.6,
                       "carbs": 6.0
-                    }
+                    },
+                    "weightGrams": 30
                   },
                   "removableIngredients": [
                     {
@@ -1041,9 +1140,18 @@
                         "ru": "Кунжут",
                         "en": "Sesame",
                         "zh": "芝麻"
+                      },
+                      "weightGrams": 3,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 17,
+                        "protein": 0.5319,
+                        "fat": 1.4901,
+                        "carbs": 0.7035
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 318
                 }
               ],
               "description": {
@@ -1097,7 +1205,8 @@
                       "protein": 0.27,
                       "fat": 3.69,
                       "carbs": 1.77
-                    }
+                    },
+                    "weightGrams": 10
                   },
                   "removableIngredients": [
                     {
@@ -1112,7 +1221,8 @@
                         "protein": 0.9,
                         "fat": 1.935,
                         "carbs": 1.05
-                      }
+                      },
+                      "weightGrams": 15
                     },
                     {
                       "id": "pumpkin-seeds",
@@ -1120,9 +1230,18 @@
                         "ru": "Тыквенные семечки",
                         "en": "Pumpkin seeds",
                         "zh": "南瓜籽"
+                      },
+                      "weightGrams": 3,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 17,
+                        "protein": 0.9069,
+                        "fat": 1.4715,
+                        "carbs": 0.3213
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 384
                 }
               ],
               "description": {
@@ -1179,7 +1298,8 @@
                       "protein": 0.3,
                       "fat": 35.4,
                       "carbs": 6.7
-                    }
+                    },
+                    "weightGrams": 50
                   },
                   "removableIngredients": [
                     {
@@ -1188,9 +1308,18 @@
                         "ru": "Тыквенные семечки",
                         "en": "Pumpkin seeds",
                         "zh": "南瓜籽"
+                      },
+                      "weightGrams": 3,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 17,
+                        "protein": 0.9069,
+                        "fat": 1.4715,
+                        "carbs": 0.3213
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 414
                 }
               ],
               "description": {
@@ -1288,9 +1417,18 @@
                         "ru": "Кунжут",
                         "en": "Sesame",
                         "zh": "芝麻"
+                      },
+                      "weightGrams": 1,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 6,
+                        "protein": 0.1773,
+                        "fat": 0.4967,
+                        "carbs": 0.2345
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 392
                 }
               ],
               "description": {
@@ -1340,9 +1478,18 @@
                         "ru": "Кунжут",
                         "en": "Sesame",
                         "zh": "芝麻"
+                      },
+                      "weightGrams": 1,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 6,
+                        "protein": 0.1773,
+                        "fat": 0.4967,
+                        "carbs": 0.2345
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 427
                 }
               ],
               "description": {
@@ -1401,9 +1548,18 @@
                         "ru": "Кедровые орехи",
                         "en": "Pine nuts",
                         "zh": "松子"
+                      },
+                      "weightGrams": 10,
+                      "estimated": true,
+                      "nutrition": {
+                        "kcal": 67,
+                        "protein": 1.369,
+                        "fat": 6.837,
+                        "carbs": 1.308
                       }
                     }
-                  ]
+                  ],
+                  "nutritionWeightGrams": 330
                 }
               ],
               "description": {
@@ -1652,8 +1808,10 @@
                     "name": {
                       "ru": "Соус демиглас",
                       "en": "Demi-glace"
-                    }
-                  }
+                    },
+                    "weightGrams": 30
+                  },
+                  "nutritionWeightGrams": 304
                 }
               ],
               "description": {

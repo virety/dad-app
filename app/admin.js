@@ -39,7 +39,7 @@ const S = {
   pastryHistory: emptyPastryHistory(),
   pastryAct: { day: "", busy: false, error: null, report: null },
   stockChange: null, writeoff: { day: "", report: null, busy: false, error: null },
-  login: { text: "", password: "", error: null, busy: false },
+  login: { text: "", error: null, busy: false },
   catalogReady: false, catalogError: false,
 };
 
@@ -125,7 +125,7 @@ async function loadAll() {
   const generation = sessionManager.generation;
   const read = (path) => boundedRequest(signal => api(path, { signal }));
   void photoIndex.refresh();
-  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.18", { signal }).then(r => r.json())).then(menu => {
+  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.19", { signal }).then(r => r.json())).then(menu => {
     S.bundled = menu;
     renderCatalogWhenIdle();
   });
@@ -272,7 +272,7 @@ function renderLogin() {
     <form id="login"><label class="f">Телефон или логин</label><input class="field" id="l-text" autocomplete="username" value="${esc(l.text)}" autofocus>
     <label class="f">Пароль</label><input class="field" id="l-pass" type="password" autocomplete="current-password">
     ${l.error ? `<div class="error">${esc(l.error)}</div>` : ""}
-    <div style="margin-top:16px"><button class="btn" style="width:100%" ${l.busy ? "disabled" : ""}>${l.busy ? "…" : "Войти"}</button></div></form></div>`;
+    <div style="margin-top:16px"><button class="btn" style="width:100%" ${l.busy ? "disabled" : ""}>${l.busy ? "…" : "Войти"}</button></div></form><p><a href="../privacy.html" class="link" target="_blank" rel="noopener">Политика конфиденциальности</a></p></div>`;
 }
 async function signIn(text, password) {
   const generation = sessionManager.generation;
@@ -2258,7 +2258,7 @@ document.addEventListener("click", async (ev) => {
     case "catalog-retry":
       S.catalogError = false; render(); return openStaffWorkspace();
     case "signout":
-      saveSession(null);
+      sessionManager.signOut();
       return render();
     case "pastry-act-open": return openPastryAct();
     case "pastry-act-close": return closePastryAct();

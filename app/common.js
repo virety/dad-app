@@ -8,6 +8,8 @@
   const STAFF_ROLES = new Set(["admin", "manager", "staff", "pastry"]);
   const REQUEST_TIMEOUT = 8000;
   const SESSION_REFRESH_WINDOW = 60000;
+  const font = document.querySelector("link[data-menu-font]");
+  if (font) font.media = "all";
 
   const store = {
     get(key, fallback) {
@@ -138,7 +140,17 @@
       return promise;
     }
 
-    return { get generation() { return generation; }, invalidate: () => ++generation, saveSession, token };
+    function signOut() {
+      const access = state.session?.access;
+      saveSession(null);
+      if (access) {
+        void boundedRequest(signal => request("/auth/v1/logout?scope=local", {
+          method: "POST", token: access, signal,
+        })).catch(() => {});
+      }
+    }
+
+    return { get generation() { return generation; }, invalidate: () => ++generation, saveSession, signOut, token };
   }
 
   function ownerPhotoUrl(path, thumbnail = false) {
@@ -147,17 +159,23 @@
 
   function createPhotoIndex(onChange) {
     let pending, retry, failures = 0, revision = 0;
+    let hasServerIndex = store.get("photos", null) !== null;
+    previewIndex.then(catalog => {
+      // Even an empty server response supersedes the bundled snapshot.
+      if (catalog && !revision && !hasServerIndex) onChange({ ...catalog });
+    });
     function refresh() {
       if (pending) return pending;
       clearTimeout(retry);
       const start = revision;
-      pending = boundedRequest(signal => request("/rest/v1/photos?select=item_id,path", { signal }),
-        failures ? 18000 : REQUEST_TIMEOUT)
+      pending = boundedRequest(signal => request("/rest/v1/photos?select=item_id,path", { signal }))
         .then(rows => {
           if (!Array.isArray(rows)) throw new Error("Invalid photo list");
           failures = 0;
           if (start !== revision) return;
-          const paths = Object.fromEntries(rows.map(row => [row.item_id, row.path]));
+          hasServerIndex = true;
+          const paths = Object.fromEntries(rows.map(row => [row.item_id, row.path])
+            .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
           store.set("photos", paths);
           onChange(paths);
         }).catch(() => {
@@ -169,13 +187,26 @@
     return { refresh, edited() { revision++; } };
   }
 
-  // Only an exact upload filename can use a local copy. The server owns all item-to-photo mappings.
+  // The key changes whenever the owner uploads a replacement.
   const previewNames = new Set();
-  const previewIndex = fetch("./previews/index.json").then(r => r.ok ? r.json() : [])
-    .then(names => {
-      for (const name of names) if (/^[a-z0-9_-]+\.jpg$/i.test(name)) previewNames.add(name);
-    }).catch(() => {});
+  const previewIndex = boundedRequest(async signal => {
+    const response = await fetch("./previews/catalog.json?v=2.0.19", { signal });
+    if (!response.ok) return;
+    const catalog = await response.json();
+    if (!catalog || Array.isArray(catalog) || typeof catalog !== "object") return;
+    for (const [id, path] of Object.entries(catalog)) {
+      if (!id.endsWith(":news") && typeof path === "string" && /^[a-z0-9_-]+\.jpg$/i.test(path)) previewNames.add(path);
+      else delete catalog[id];
+    }
+    return catalog;
+  }, 4000).catch(() => {});
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  function localPreview(path) {
+    // Keep a slow catalog in the race even after the storage request starts.
+    const resolve = () => previewNames.has(path) ? "./previews/" + path : null;
+    return previewNames.size ? resolve() : previewIndex.then(resolve);
+  }
 
   function photoImage(paths, size = "small", alt = "", cls = "") {
     const files = [...new Set(paths.filter(path => typeof path === "string" && path))];
@@ -183,18 +214,43 @@
     return `<img data-dish-photo="${esc(JSON.stringify([size, ...files]))}" class="${cls}" alt="${esc(alt)}" decoding="async">`;
   }
 
-  function readImage(url, timeout) {
+  // A stalled thumbnail shouldn't prevent the other source from loading.
+  function readImage(urls, timeout, priority = "auto") {
     return new Promise(resolve => {
-      const img = new Image();
-      const timer = setTimeout(() => { finish(null); img.removeAttribute("src"); }, timeout);
+      const active = new Set();
+      const timer = setTimeout(() => finish(null), timeout);
+      let next = 0, fallback;
       function finish(result) {
         clearTimeout(timer);
-        img.onload = img.onerror = null;
+        clearTimeout(fallback);
+        for (const image of active) {
+          image.onload = image.onerror = null;
+          if (image !== result) image.removeAttribute("src");
+        }
+        active.clear();
         resolve(result);
       }
-      img.onload = () => finish(img.naturalWidth ? img : null);
-      img.onerror = () => finish(null);
-      img.src = url;
+      function start() {
+        clearTimeout(fallback);
+        if (next === urls.length) {
+          if (!active.size) finish(null);
+          return;
+        }
+        const img = new Image();
+        active.add(img);
+        img.decoding = "async";
+        img.fetchPriority = priority;
+        img.onerror = () => { if (active.delete(img) && !active.size) start(); };
+        img.onload = () => img.naturalWidth ? finish(img) : img.onerror();
+        const source = urls[next++];
+        if (next < urls.length) fallback = setTimeout(start, typeof source === "string" ? 1400 : 300);
+        Promise.resolve(source).then(url => {
+          if (!active.has(img)) return;
+          if (url) img.src = url;
+          else img.onerror();
+        });
+      }
+      start();
     });
   }
 
@@ -206,7 +262,9 @@
     jobs.set(element, job);
     const [size, ...paths] = JSON.parse(key);
     const promo = size === "promo";
-    const full = size === "full" || (size === "card" && matchMedia("(min-width: 700px)").matches && devicePixelRatio > 1);
+    const full = size === "full" || (size === "card" && matchMedia("(min-width: 700px)").matches
+      && devicePixelRatio > 1 && !navigator.connection?.saveData);
+    const detailOpen = !!element.closest(".sheet, .panel");
     const current = () => element.isConnected && element.dataset.dishPhoto === key && jobs.get(element) === job;
     function show(image) {
       if (!current()) return;
@@ -219,33 +277,27 @@
       if (promo) image.closest(".news-card, .promo-sheet")?.classList.remove("without-promo-photo");
     }
 
-    if (!promo) await Promise.race([previewIndex, pause(700)]);
-    for (const delay of [0, 1500, 6000]) {
+    for (const delay of [0, 1000, 4000]) {
       if (delay) await pause(delay);
       if (!current()) return;
       if (document.hidden || (delay && !navigator.onLine)) break;
       for (const path of paths) {
         const original = ownerPhotoUrl(path);
-        let image;
-        if (!promo && previewNames.has(path)) image = await readImage("./previews/" + path, 3500);
-        if (!current()) return;
-        if (!image && !promo) image = await readImage(ownerPhotoUrl(path, true), 5000);
+        const sources = promo ? [original] : [localPreview(path), ownerPhotoUrl(path, true), original].filter(Boolean);
+        const image = await readImage(sources, delay ? 12000 : 8000, detailOpen ? "high" : "auto");
         if (!current()) return;
         if (image) {
           show(image);
-          if (full && navigator.onLine) {
-            let detail = await readImage(original, 12000);
+          if (full && image.src !== original && navigator.onLine) {
+            let detail = await readImage([original], 12000, detailOpen ? "high" : "low");
             if (!detail && current() && size === "full") {
               await pause(2000);
-              if (current() && !document.hidden) detail = await readImage(original, 18000);
+              if (current() && !document.hidden) detail = await readImage([original], 12000);
             }
             if (detail && !element.style.transform) show(detail);
           }
           return;
         }
-        image = await readImage(original, 12000);
-        if (image) { show(image); return; }
-        if (!current()) return;
       }
     }
     if (current()) jobs.delete(element);

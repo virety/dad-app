@@ -2,6 +2,8 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; script-src 'self' https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js https://cdn.jsdelivr.net/npm/morphdom@2.7.4/dist/morphdom-umd.min.js; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' https://dmuhzirtkdbklperdzrz.supabase.co; img-src 'self' blob: data: https://dmuhzirtkdbklperdzrz.supabase.co">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Меню DAD — заказ онлайн · кофейня во Владивостоке</title>
 <link rel="canonical" href="https://virety.github.io/dad-app/app/">
@@ -13,14 +15,14 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
-<link rel="preload" href="menu.json" as="fetch" crossorigin>
+<link rel="preload" href="menu.json?v=2.0.19" as="fetch" crossorigin>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preconnect" href="https://dmuhzirtkdbklperdzrz.supabase.co" crossorigin>
-<link rel="preload" href="./previews/index.json" as="fetch" crossorigin>
+<link rel="preload" href="./previews/catalog.json?v=2.0.19" as="fetch" crossorigin>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <!-- Not render-blocking: the page shows at once with the fallback font and switches when Montserrat arrives. -->
-<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" media="print" data-menu-font>
 <style>
   :root {
     --blue: #28369A; --tint: #EEF0FA; --muted: #7F86BC; --rule: #C9CDEA; --hair: rgba(40,54,154,.15);
@@ -330,8 +332,8 @@
   integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/morphdom@2.7.4/dist/morphdom-umd.min.js"
   integrity="sha384-1Kpyy6fJtxPI22Yq5Lt3SzKVMJDfDDChb4HFf0stEn8pNSz3e9Mvgfjv5hrqsT1U" crossorigin="anonymous"></script>
-<script src="./common.js?v=2.0.18"></script>
-<script src="./avatar.js?v=2.0.18"></script>
-<script src="./menu.js?v=2.0.18"></script>
+<script src="./common.js?v=2.0.19"></script>
+<script src="./avatar.js?v=2.0.19"></script>
+<script src="./menu.js?v=2.0.19"></script>
 </body>
 </html>
