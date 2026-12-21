@@ -1819,7 +1819,14 @@
                       "ru": "Соус демиглас",
                       "en": "Demi-glace"
                     },
-                    "weightGrams": 30
+                    "weightGrams": 30,
+                    "estimated": true,
+                    "nutrition": {
+                      "kcal": 8,
+                      "protein": 0.381,
+                      "fat": 0.039,
+                      "carbs": 1.41
+                    }
                   },
                   "nutritionWeightGrams": 304
                 }

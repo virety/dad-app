@@ -1,0 +1,72 @@
+:root {
+  --blue: #28369A;
+  --bg: #FAF7F1;
+  --tint: #EEF0FA;
+  --muted: #7F86BC;
+  --rule: #C9CDEA;
+  --hair: rgba(40,54,154,.15);
+  --warn: #C8551E;
+  --ok: #2E7D4F;
+  --side: #F6F7FC;
+  --secondary: #555F9F;
+  --on-fill: #fff;
+  --surface: #fff;
+  --extra: rgba(255,255,255,.6);
+}
+
+@media screen {
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --blue: #fff;
+    --bg: #000;
+    --tint: #181818;
+    --muted: #aaa;
+    --rule: #686868;
+    --hair: #292929;
+    --warn: #ff9567;
+    --ok: #7bdeb0;
+    --side: #101010;
+    --secondary: #bbb;
+    --on-fill: #000;
+    --surface: #0e0e0e;
+    --extra: #101010;
+  }
+  [data-theme="dark"] .extras, [data-theme="dark"] .drawer-bg { background: rgb(0 0 0 / 65%); }
+  [data-theme="dark"] .pastry-act-document { color: #fff; }
+  [data-theme="dark"] .switch:not(.on)::after { background: #fff; }
+  [data-theme="dark"] .sections, [data-theme="dark"] .heading { border-color: #ccc; }
+  [data-theme="dark"] .search { border-color: var(--hair); }
+  [data-theme="dark"] .field::placeholder { color: var(--muted); }
+  [data-theme="dark"] .btn.line { background: transparent; }
+  [data-theme="dark"] .close { color: #28369A; }
+  [data-theme="dark"] dialog { background: var(--surface); }
+}
+@media screen and (min-width: 1000px) {
+  [data-theme="dark"] .sheet { background: rgb(0 0 0 / 75%); }
+}
+
+.theme-settings { margin: 20px 0; }
+.theme-toggle { width: 100%; padding: 12px 0; display: flex; align-items: center;
+  gap: 12px; font-size: 16px; font-weight: 600; border-bottom: 1px solid var(--hair); }
+.theme-track { margin-left: auto; width: 48px; height: 28px; padding: 3px; border-radius: 20px; background: var(--rule); }
+.theme-track::after { content: ""; display: block; width: 22px; height: 22px; border-radius: 50%; background: var(--on-fill); }
+.theme-toggle[aria-checked=true] .theme-track { background: var(--blue); }
+.theme-toggle[aria-checked=true] .theme-track::after { transform: translateX(20px); }
+
+@keyframes fold-light {
+  from { clip-path: circle(var(--radius) at var(--origin)); }
+  to { clip-path: circle(0px at var(--origin)); }
+}
+.theme-cover { position: fixed; inset: 0; z-index: 100; pointer-events: none; background: #FAF7F1;
+  animation: fold-light 480ms cubic-bezier(.45,0,.2,1) both; }
+[data-theme="light"] .theme-cover { animation-direction: reverse; }
+::view-transition-old(root), ::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+[data-theme="dark"]::view-transition-old(root),
+[data-theme="light"]::view-transition-new(root) {
+  z-index: 1;
+  animation: fold-light 480ms cubic-bezier(.45,0,.2,1) both;
+}
+[data-theme="light"]::view-transition-new(root) { animation-direction: reverse; }

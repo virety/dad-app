@@ -1465,16 +1465,25 @@ function accountForm() {
 }
 
 function renderAccount() {
+  const header = `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
+    <section class="theme-settings">
+      <h2 class="label">${t("Настройки", "Settings", "设置")}</h2>
+      <button type="button" class="theme-toggle" id="theme-switch" role="switch" aria-checked="${document.documentElement.dataset.theme === "dark"}">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
+        ${t("Тёмная тема", "Dark theme", "深色模式")}
+        <span class="theme-track" aria-hidden="true"></span>
+      </button>
+    </section>`;
   const phone = guestPhone();
   // A staff login (root…) signed in here: the way to the admin screens.
-  if (S.session && (S.role || !phone)) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
+  if (S.session && (S.role || !phone)) return `${header}
     <div class="stack" style="margin-top:16px"><div style="font-weight:600">${S.role ? t("Вы вошли как сотрудник", "Signed in as staff")
       : t("Вы вошли", "Signed in")}: ${esc(S.session.email?.replace("@dad.cafe", "") || S.session.name)}</div>
       ${S.role ? `<a class="btn" href="admin.html">${t("Открыть админку", "Open the admin")}</a>`
         : `<button class="btn line" data-act="staff-check">${t("Проверить доступ сотрудника", "Check staff access")}</button>`}
       ${privacyLink()}<button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button></div></div>`;
-  if (!phone) return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1><div style="margin-top:16px">${accountForm()}</div>${renderDessertPush()}</div>`;
-  return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
+  if (!phone) return `${header}<div style="margin-top:16px">${accountForm()}</div>${renderDessertPush()}</div>`;
+  return `${header}
     ${avatar?.row() || ""}
     <div class="table" style="margin-top:16px"><div><span>${t("Телефон", "Phone")}</span><b>${esc(phoneText(phone))}</b></div>
       <div><span>${t("Имя", "Name")}</span><b>${esc(S.session.name)}</b></div></div>
@@ -2504,7 +2513,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json?v=2.0.21").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.23").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();
