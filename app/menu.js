@@ -537,13 +537,16 @@ const ZH_ADDON_NAMES = {
   "корица": "肉桂", "сахар": "糖",
 };
 const syrupName = (a, lang) => translated({ ru: a.name, en: a.name_en, zh: a.name_zh || ZH_ADDON_NAMES[normalizedAddonName(a.name)] }, lang);
-const kitchenArt = {
-  "kitchen-rice": ["🍚", "米饭 · 150 克"], "kitchen-shrimp": ["🍤", "虾仁 · 60 克"],
-  "kitchen-salmon": ["🐟", "三文鱼 · 50 克"], "kitchen-bread": ["🥖", "面包 · 1 片"],
-  "kitchen-egg": ["🥚", "鸡蛋 · 1 个"], "kitchen-avocado": ["🥑", "牛油果 · 80 克"],
-  "kitchen-bacon": ["🥓", "培根 · 50 克"],
+const kitchenExtras = {
+  "kitchen-rice": { image: "rice", zh: "米饭 · 150 克" },
+  "kitchen-shrimp": { image: "shrimp", zh: "虾仁 · 60 克" },
+  "kitchen-salmon": { image: "salmon", zh: "三文鱼 · 50 克" },
+  "kitchen-bread": { image: "bread", zh: "面包 · 1 片" },
+  "kitchen-egg": { image: "egg", zh: "鸡蛋 · 1 个" },
+  "kitchen-avocado": { image: "avocado", zh: "牛油果 · 80 克" },
+  "kitchen-bacon": { image: "bacon", zh: "培根 · 50 克" },
 };
-const addonName = (a) => S.lang === "zh" && kitchenArt[a.id] ? kitchenArt[a.id][1] : syrupName(a, S.lang);
+const addonName = (a) => S.lang === "zh" && kitchenExtras[a.id]?.zh || syrupName(a, S.lang);
 const kitchenExtra = a => a.kind === "Кухня";
 const kitchenPriority = {
   breakfast: ["egg", "bacon", "avocado", "salmon"], salads: ["avocado", "shrimp", "salmon"],
@@ -559,9 +562,10 @@ function renderKitchenExtras(item, offered, selection) {
     <p class="note">${t("Можно выбрать несколько. Вес и КБЖУ указаны без добавок.", "Choose any extras. Weight and nutrition exclude extras.", "可多选。重量和营养值不含配菜。")}</p>
     <div class="extra-grid">${options.sort((a, b) => rank(a) - rank(b)).map(a => {
       const [title, portion] = addonName(a).split(/\s+·\s+(.+)/);
+      const image = kitchenExtras[a.id]?.image;
       const on = !!selection.addons?.includes(a.id);
       return `<button class="dish-extra" data-dish-extra="${esc(a.id)}" aria-pressed="${on}">
-        <span class="extra-icon" aria-hidden="true">${kitchenArt[a.id]?.[0] || "🍽️"}</span>
+        ${image ? `<img class="extra-icon" src="./addons/addon_${image}.png" alt="">` : ""}
         <span class="extra-copy"><b>${esc(title)}</b>${portion ? `<span>${esc(portion)}</span>` : ""}</span>
         <strong>${addonPrice(a)}</strong><span class="extra-mark" aria-hidden="true">${on ? "✓" : "+"}</span>
       </button>`;

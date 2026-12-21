@@ -168,7 +168,8 @@
   .extra-grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:8px; }
   .dish-extra { display:grid; grid-template-columns:34px 1fr; align-items:center; gap:8px; padding:11px; text-align:left;
     border-radius:16px; border:1px solid var(--rule); background:rgba(255,255,255,.6); }
-  .extra-icon { width:34px; height:34px; font-size:24px; text-align:center; }
+  .extra-icon { width:100%; aspect-ratio:1; object-fit:contain; }
+  .extra-copy:first-child { grid-column:1 / -1; }
   .extra-copy { font-size:13px; overflow-wrap:anywhere; line-height:1.25; }
   .extra-copy span { display:block; font-size:12px; margin-top:3px; }
   .dish-extra strong { grid-column:1 / -1; grid-row:2; font-size:14px; }
@@ -176,7 +177,7 @@
     width:25px; height:25px; border-radius:50%; font-size:18px; line-height:1; font-weight:700; }
   .dish-extra[aria-pressed=true] { background:var(--tint); border-color:var(--blue); box-shadow:inset 0 0 0 1px var(--blue); }
   .dish-extra[aria-pressed=true] .extra-mark { color:white; background:var(--blue); font-size:15px; }
-  @media (max-width:359px) { .dish-extra { padding:8px; gap:4px; grid-template-columns:26px 1fr; } .extra-icon { width:26px; font-size:20px; } }
+  @media (max-width:359px) { .dish-extra { padding:8px; gap:4px; grid-template-columns:30px 1fr; } }
   @media (min-width:540px) { .extra-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
   .cake-choice .chip, .cake-preorder .chip { min-height: 44px; }
   .cake-preorder { padding: 14px; border-radius: 14px; background: var(--tint); }
@@ -348,6 +349,6 @@
   integrity="sha384-1Kpyy6fJtxPI22Yq5Lt3SzKVMJDfDDChb4HFf0stEn8pNSz3e9Mvgfjv5hrqsT1U" crossorigin="anonymous"></script>
 <script src="./common.js?v=2.0.21"></script>
 <script src="./avatar.js?v=2.0.21"></script>
-<script src="./menu.js?v=2.0.21.1"></script>
+<script src="./menu.js?v=2.0.22"></script>
 </body>
 </html>
