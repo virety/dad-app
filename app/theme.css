@@ -48,18 +48,35 @@
 .theme-settings { margin: 20px 0; }
 .theme-toggle { width: 100%; padding: 12px 0; display: flex; align-items: center;
   gap: 12px; font-size: 16px; font-weight: 600; border-bottom: 1px solid var(--hair); }
-.theme-track { margin-left: auto; width: 48px; height: 28px; padding: 3px; border-radius: 20px; background: var(--rule); }
-.theme-track::after { content: ""; display: block; width: 22px; height: 22px; border-radius: 50%; background: var(--on-fill); }
+.theme-track {
+  box-sizing: border-box; flex: 0 0 48px; margin-left: auto; padding: 3px;
+  display: flex; align-items: center; height: 28px; border-radius: 20px; background: var(--rule);
+  view-transition-name: dad-track;
+}
+.theme-thumb {
+  display: block; width: 22px; height: 22px; border-radius: 50%; background: var(--on-fill);
+  view-transition-name: dad-thumb;
+}
 .theme-toggle[aria-checked=true] .theme-track { background: var(--blue); }
-.theme-toggle[aria-checked=true] .theme-track::after { transform: translateX(20px); }
+.theme-toggle[aria-checked=true] .theme-thumb { transform: translateX(20px); }
 
+:root { --theme-time: 480ms; --theme-curve: cubic-bezier(.45,0,.2,1); }
 @keyframes fold-light {
   from { clip-path: circle(var(--radius) at var(--origin)); }
   to { clip-path: circle(0px at var(--origin)); }
 }
-.theme-cover { position: fixed; inset: 0; z-index: 100; pointer-events: none; background: #FAF7F1;
-  animation: fold-light 480ms cubic-bezier(.45,0,.2,1) both; }
-[data-theme="light"] .theme-cover { animation-direction: reverse; }
+.theme-cover { position: fixed; inset: 0; z-index: 100; pointer-events: none;
+  animation: fold-light var(--theme-time) var(--theme-curve) both; }
+.theme-changing .theme-track { position: relative; z-index: 101; }
+.theme-changing .theme-track, .theme-changing .theme-thumb {
+  transition: background-color var(--theme-time) var(--theme-curve), transform var(--theme-time) var(--theme-curve);
+}
+::view-transition-group(dad-track), ::view-transition-group(dad-thumb) {
+  z-index: 2;
+  animation-duration: var(--theme-time);
+  animation-timing-function: var(--theme-curve);
+}
+::view-transition-group(dad-thumb) { z-index: 3; }
 ::view-transition-old(root), ::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
@@ -67,6 +84,6 @@
 [data-theme="dark"]::view-transition-old(root),
 [data-theme="light"]::view-transition-new(root) {
   z-index: 1;
-  animation: fold-light 480ms cubic-bezier(.45,0,.2,1) both;
+  animation: fold-light var(--theme-time) var(--theme-curve) both;
 }
-[data-theme="light"]::view-transition-new(root) { animation-direction: reverse; }
+[data-theme="light"]::view-transition-new(root) { animation-direction: reverse; animation-timing-function: cubic-bezier(.8,0,.55,1); }

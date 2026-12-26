@@ -34,16 +34,17 @@
 
     changing = true;
     try {
-      if (document.startViewTransition) {
+      if (document.startViewTransition && CSS.supports("view-transition-name", "dad-track")) {
         await document.startViewTransition(update).finished;
       } else {
         const cover = document.createElement("div");
         cover.className = "theme-cover";
+        cover.style.background = getComputedStyle(root).getPropertyValue("--bg");
+        root.classList.add("theme-changing");
         document.body.append(cover);
-        if (dark) update();
+        update();
         try { await Promise.all(cover.getAnimations().map(a => a.finished)); }
-        finally { cover.remove(); }
-        if (!dark) update();
+        finally { cover.remove(); root.classList.remove("theme-changing"); }
       }
     } catch {
       update();

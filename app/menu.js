@@ -24,6 +24,7 @@ const ALLERGENS = {
 const MILKS = { regular: ["Обычное", "Regular"], lactoseFree: ["Безлактозное", "Lactose-free"], banana: ["Банановое", "Banana"],
   coconut: ["Кокосовое", "Coconut"], almond: ["Миндальное", "Almond"] };
 const PAYMENTS = { sbp: ["СБП по QR", "SBP by QR"], card: ["Картой на кассе", "Card at the counter"], cash: ["Наличными", "Cash"] };
+const SHOW_OPTIONAL_SBP = false; // Delivery and payment for existing orders still use QR.
 const STATUS = {
   unpaid: ["Оплатите заказ — после оплаты он уйдёт баристе", "Please pay — then the order goes to the barista"],
   new: ["Бариста проверяет оплату и заказ", "The barista is checking the payment and the order"],
@@ -85,7 +86,7 @@ const S = {
   myOrder: null, history: [], item: null, pay: null,
   checkout: { name: store.get("name", ""), comment: "", later: false, day: 0, slot: null,
     fulfillment: "pickup", address: store.get("deliveryAddress", null) || migrateDeliveryAddress(store.get("address", "")),
-    payment: store.get("payment", "card") === "cash" ? "cash" : "card", sbpEarlyAccess: false, busy: false, error: null },
+    payment: store.get("payment", "card") === "cash" ? "cash" : "card", sbpEarlyAccess: false, prepayRequired: false, busy: false, error: null },
   account: { mode: "signin", phone: "", name: "", busy: false, error: null, attempt: null },
   streets: [], streetPicker: { open: false, index: -1 },
   dessertPush: { registration: null, key: null, subscription: null, busy: false, issue: null, pendingItem: null },
@@ -251,7 +252,7 @@ const sessionManager = createSessionManager(S, {
     S.role = null;
     S.history = [];
     S.checkout.busy = false;
-    S.checkout.sbpEarlyAccess = false;
+    S.checkout.sbpEarlyAccess = S.checkout.prepayRequired = false;
     setRef(null);
     setAccountMode("signin");
   },
@@ -493,6 +494,7 @@ const selectedIngredients = (v, selection) => {
   return eligibleIngredients(v).filter(ingredient => ids.includes(ingredient.id));
 };
 const isDeliveryCheckout = (checkout = S.checkout) => checkout.fulfillment === "delivery";
+const usesQrPayment = c => isDeliveryCheckout(c) || c.prepayRequired || (SHOW_OPTIONAL_SBP && c.sbpEarlyAccess);
 // Built once per menu: every price asks for it (promotions, add-ons).
 let categoryOf = { menu: null, map: {} };
 function itemCategory(id) {
@@ -530,13 +532,6 @@ const addonsFor = (item) => S.addons.filter(a => !a.hidden && !a.targets.include
     && (a.targets.includes("item:" + item.id) || a.targets.includes("cat:" + itemCategory(item.id))))
   .sort(sortAddons);
 const addonsOf = (l) => (l.addons || []).map(id => S.addons.find(a => a.id === id && !a.hidden)).filter(Boolean);
-const ZH_ADDON_NAMES = {
-  "амаретто": "阿玛雷托风味", "карамель": "焦糖", "соленая карамель": "海盐焦糖", "тирамису": "提拉米苏",
-  "лаванда": "薰衣草", "попкорн": "爆米花", "мята": "薄荷", "ваниль": "香草", "бузина": "接骨木花",
-  "имбирь": "生姜", "имбирный пряник": "姜饼", "фундук": "榛子", "миндаль": "杏仁", "фисташка": "开心果",
-  "корица": "肉桂", "сахар": "糖",
-};
-const syrupName = (a, lang) => translated({ ru: a.name, en: a.name_en, zh: a.name_zh || ZH_ADDON_NAMES[normalizedAddonName(a.name)] }, lang);
 const kitchenExtras = {
   "kitchen-rice": { image: "rice", zh: "米饭 · 150 克" },
   "kitchen-shrimp": { image: "shrimp", zh: "虾仁 · 60 克" },
@@ -546,7 +541,13 @@ const kitchenExtras = {
   "kitchen-avocado": { image: "avocado", zh: "牛油果 · 80 克" },
   "kitchen-bacon": { image: "bacon", zh: "培根 · 50 克" },
 };
-const addonName = (a) => S.lang === "zh" && kitchenExtras[a.id]?.zh || syrupName(a, S.lang);
+function localizedAddonName(a, lang) {
+  const key = (a.name || "").trim().toLowerCase();
+  const zh = a.name_zh || kitchenExtras[a.id]?.zh || window.addonZh?.[key] || window.addonZh?.[normalizedAddonName(key)];
+  return translated({ ru: a.name, en: a.name_en, zh }, lang);
+}
+const addonName = (a) => localizedAddonName(a, S.lang);
+const addonSeparator = () => t(", ", ", ", "、");
 const kitchenExtra = a => a.kind === "Кухня";
 const kitchenPriority = {
   breakfast: ["egg", "bacon", "avocado", "salmon"], salads: ["avocado", "shrimp", "salmon"],
@@ -599,7 +600,7 @@ function drinkSummary(line, language = S.lang) {
   let syrup = "";
   if (line.noSyrup === true) syrup = translated(NO_SYRUP_NAME, language);
   else if (line.replacementSyrup?.name) {
-    const name = syrupName(line.replacementSyrup, language);
+    const name = localizedAddonName(line.replacementSyrup, language);
     syrup = translated({ ru: `Сироп: ${name} (замена)`, en: `Syrup: ${name} (replacement)`, zh: `糖浆：${name}（替换）` }, language);
   }
   return [temperature, ice, syrup].filter(Boolean).join(" · ");
@@ -625,7 +626,8 @@ function searchAddons(list, query) {
   return findAddons(list, typed, norm, words);
 }
 function findAddons(list, q, norm, words) {
-  const searchText = (a) => [a.name, a.name_en, syrupName(a, "zh"), a.kind, ...ADDON_GROUP_NAMES[addonGroup(a.kind)]].join(" ");
+  const searchText = (a) => [a.name, a.name_en, localizedAddonName(a, "zh"), a.kind, ...ADDON_GROUP_NAMES[addonGroup(a.kind)],
+    a.price === 0 ? "бесплатно free 免费加料" : ""].join(" ");
   const exact = list.filter(a => words(q).every(w => norm(searchText(a)).includes(w)));
   if (exact.length) return { found: exact, similar: false };
   const dist = (a, b) => { const d = [...Array(b.length + 1).keys()];
@@ -1394,17 +1396,17 @@ function renderItem() {
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
         ${promo ? `<div class="warn" style="font-weight:800;margin-top:8px"><span class="pct">−${promo.percent}%</span> ${esc(promoTitle(promo))} · ${promoHours(promo)}</div>` : ""}
         ${item.description ? `<p class="item-copy item-description">${productText(L(item.description))}</p>` : ""}
-        ${!inlineExtras && offered.length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ")}${esc(addonGroupTitles(offered).map(title => title.toLowerCase()).join(", "))}${t(" — предложим при заказе", " — offered when you add it")}</p>` : ""}
+        ${!inlineExtras && offered.length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ", "可选加料：")}${esc(addonGroupTitles(offered).map(title => title.toLowerCase()).join(addonSeparator()))}${t(" — предложим при заказе", " — offered when you add it", "，加入购物车时可选择。")}</p>` : ""}
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
       ${bottledDrinks.has(catalogId(item.id)) && v.unit === "ml" && sizes.length === 1 ? `<div class="label">${t("Объём", "Size", "容量")} · ${v.amount} ${unit(v.unit)}</div>` : ""}
       ${!nutrition && servingGrams(v, source, excluded) ? `<div class="label">${t("Выход", "Serving size", "份量")} · ${portion}</div>` : ""}
       ${isCut(item) ? renderCakeChoices(item, variants, st)
         : sizes.length > 1 ? `<div class="label">${t("Объём", "Size")}</div><div class="wrap">${sizes.map(s => `<button class="chip ${s === st.size ? "on" : ""}" data-size="${s}">${s} ${unit(item.variants[0].unit)}</button>`).join("")}</div>` : ""}
       ${renderDrinkChoices(item.id, st, temperature, askIce)}
-      ${!inlineExtras && offered.length ? `<div class="label">${t("Добавки", "Add-ons")}</div>
+      ${!inlineExtras && offered.length ? `<div class="label">${t("Добавки", "Add-ons", "加料")}</div>
         ${(st.addons || []).length ? `<div class="wrap">${offered.filter(a => st.addons.includes(a.id)).map(a =>
           `<button class="chip on" data-unextra="${esc(a.id)}">${esc(addonName(a))}${a.price ? " +" + price(a.price) : ""} ✕</button>`).join("")}</div>` : ""}
-        <button class="btn line" data-act="extras-open">${(st.addons || []).length ? t("Изменить добавки", "Change add-ons") : t("Выбрать добавки", "Choose add-ons")}</button>` : ""}
+        <button class="btn line" data-act="extras-open">${(st.addons || []).length ? t("Изменить добавки", "Change add-ons", "修改加料") : t("Выбрать добавки", "Choose add-ons", "选择加料")}</button>` : ""}
       ${milks.length > 1 ? `<div class="label">${t("Молоко", "Milk")}</div><div class="wrap">${milks.map(m => `<button class="chip ${m === st.milk ? "on" : ""}" data-milk="${m}">${MILKS[m][S.lang === "ru" ? 0 : 1]}${milkDiff(item, st.size, m) > 0 ? " +" + price(milkDiff(item, st.size, m)) : ""}</button>`).join("")}</div>` : ""}
       ${item.flavors?.length ? `<div class="label">${item.choice ? esc(L(item.choice)) : groups.some(Boolean) ? t("Сорт", "Tea") : t("Вкус", "Flavor")}</div>${groups.map(g =>
         (g ? `<div class="muted small" style="font-weight:700">${esc(L(g))}</div>` : "") + `<div class="wrap flavors">${item.flavors.filter(f => JSON.stringify(f.group || null) === JSON.stringify(g)).map(f => {
@@ -1471,7 +1473,7 @@ function renderAccount() {
       <button type="button" class="theme-toggle" id="theme-switch" role="switch" aria-checked="${document.documentElement.dataset.theme === "dark"}">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
         ${t("Тёмная тема", "Dark theme", "深色模式")}
-        <span class="theme-track" aria-hidden="true"></span>
+        <span class="theme-track" aria-hidden="true"><span class="theme-thumb"></span></span>
       </button>
     </section>`;
   const phone = guestPhone();
@@ -1662,7 +1664,7 @@ function renderCart() {
     const removed = excludedComponents(r.v, l).map(component => L(component.name)).filter(Boolean);
     return `<div class="row cart-line">${thumb(l.id)}<div class="row-content"><div class="info"><span class="name word-label">${productText(L(r.item.name))}</span><span class="meta word-label">${productText(details)}</span>
       ${preparation ? `<span class="drink-notes">${productText(preparation)}</span>` : ""}
-      ${extras.length ? `<span class="meta word-label" style="color:var(--blue);font-weight:600">+ ${productText(extras.map(a => addonName(a).toLowerCase()).join(", "))}</span>` : ""}
+      ${extras.length ? `<span class="meta word-label" style="color:var(--blue);font-weight:600">+ ${productText(extras.map(a => addonName(a).toLowerCase()).join(addonSeparator()))}</span>` : ""}
       ${renderRemovedIngredients(removed)}
       ${missingKitchenAddon(l) ? `<span class="out">${t("Добавка недоступна. Удалите блюдо и выберите добавки заново.", "An extra is unavailable. Remove this dish and choose again.", "配菜已售罄，请移除此菜品并重新选择。")}</span>` : ""}
       ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
@@ -1726,7 +1728,7 @@ function renderCheckout() {
     <p style="font-weight:600;font-size:14px">${t("Войдите или зарегистрируйтесь по номеру телефона. При регистрации понадобится подтверждение в Telegram.", "Sign in or register with your phone number. New accounts require verification in Telegram.")}</p>${accountForm()}`;
   if (S.paused) return heading + paused;
   const { asap, pre, all, day, slot, cakePreorder } = checkoutSchedule(c);
-  const byQr = delivery || c.sbpEarlyAccess;
+  const byQr = usesQrPayment(c);
   const address = delivery ? deliveryAddressText(c.address) : "";
   const preparationChanged = S.cart.some(l => cartPreparationChanged(l, resolve(l)?.v));
   const blocked = S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0;
@@ -1754,12 +1756,13 @@ function renderCheckout() {
       <div class="chips" style="position:static;padding-top:0">${all[day].map(s => `<button class="chip ${slot === s ? "on" : ""}" data-slot="${s.getTime()}">${hhmm(s)}</button>`).join("")}</div>` : ""}
     ${delivery ? `<div class="note">${t("Доставка Яндекс Go. Сначала оплатите заказ по QR. Когда заказ будет готов, бариста позвонит и согласует стоимость доставки. Доставка оплачивается отдельно после согласования.",
       "Yandex Go delivery. First pay for the order by QR. Once the order is ready, the barista calls to agree on the delivery fee. You pay for delivery separately after confirmation.")}</div>`
+      : c.prepayRequired ? `<div class="note">${t("Для этого номера нужна предоплата по СБП. Оплатите заказ по QR или обратитесь к бариста.", "This number requires prepayment. Pay by QR or contact the barista.", "此号码需要预付，请扫码付款或联系咖啡师。")}</div>`
       : `<div class="label">${t("Оплата на кассе", "Pay at the counter")}</div>
     <div class="wrap">${["card", "cash"].map(p => {
-      const selected = !c.sbpEarlyAccess && c.payment === p;
+      const selected = !byQr && c.payment === p;
       return `<button class="chip ${selected ? "on" : ""}" data-pay="${p}" aria-pressed="${selected}">${PAYMENTS[p][S.lang === "ru" ? 0 : 1]}</button>`;
     }).join("")}</div>
-    <div class="wrap"><button class="chip ${c.sbpEarlyAccess ? "on" : ""}" data-pay="sbp" aria-pressed="${c.sbpEarlyAccess}">${t("СБП по QR · ранний доступ", "SBP by QR · early access")}</button></div>`}
+    ${SHOW_OPTIONAL_SBP ? `<div class="wrap"><button class="chip ${c.sbpEarlyAccess ? "on" : ""}" data-pay="sbp" aria-pressed="${c.sbpEarlyAccess}">${t("СБП по QR · ранний доступ", "SBP by QR · early access")}</button></div>` : ""}`}
     ${c.error ? `<div class="warn small" style="font-weight:600">${esc(c.error)}</div>` : ""}
     <button class="btn" data-act="place" ${ok && !c.busy ? "" : "disabled"}>${c.busy ? "…" : byQr ? t("Перейти к оплате по QR", "Continue to QR payment") : pre ? t("Оформить предзаказ", "Place pre-order") : t("Отправить заказ", "Place order")}</button>
     <div class="note ${reason ? "warn" : ""}">${reason || (delivery && !address ? t("Укажите улицу и дом.", "Enter the street and building.")
@@ -1816,7 +1819,7 @@ function renderStatus() {
     </div>
     ${steps}
     ${o.status === "waiting" ? "" : `<div class="order-items">${o.items.map(l => `<div class="order-item">
-      <span class="order-item-name word-label"><span class="whole-word">${l.quantity} ×</span> ${productText(l.title)}${l.unit === "cut" ? " · " + esc(cutText(l.amount)) : l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}${l.flavor ? " · " + productText(l.flavor) : ""}${l.addons?.length ? " + " + productText(l.addons.map(a => a.name.toLowerCase()).join(", ")) : ""}
+      <span class="order-item-name word-label"><span class="whole-word">${l.quantity} ×</span> ${productText(l.title)}${l.unit === "cut" ? " · " + esc(cutText(l.amount)) : l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}${l.flavor ? " · " + productText(l.flavor) : ""}${l.addons?.length ? " + " + productText(l.addons.map(a => S.lang === "zh" ? addonName(a) : a.name.toLowerCase()).join(addonSeparator())) : ""}
         ${orderItemNotes(l)}</span>
       ${l.price != null ? `<span class="order-item-price">${price(l.price * l.quantity)}</span>` : ""}</div>`).join("")}
       <div class="order-item order-item-total"><span class="order-item-name muted">${PAYMENTS[o.payment || "sbp"][S.lang === "ru" ? 0 : 1]}</span><b class="order-item-price">${o.total != null ? price(o.total) : ""}</b></div></div>`}
@@ -1953,7 +1956,7 @@ const errorText = (e) => ({
   too_many: t("У вас уже три активных заказа. Дождитесь выдачи или отмените один из них.", "You already have three active orders. Pick up or cancel an order first."),
   costs_more: t("Замена дороже оплаченного — выберите другую позицию или доплатите на кассе", "The replacement costs more than you paid — pick another or pay the difference at the counter"),
   unavailable: t("Пока вы выбирали, некоторые позиции закончились — они отмечены выше.", "Some items ran out while you were choosing — they are marked above."),
-  prepay_required: t("Для этого номера при заказе в приложении нужна предоплата. Выберите СБП по QR или закажите у бариста.", "Orders in the app require prepayment for this phone. Choose SBP by QR or order with the barista."),
+  prepay_required: t("Для этого номера нужна предоплата. Обратитесь к бариста.", "This number requires prepayment. Contact the barista.", "此号码需要预付，请联系咖啡师。"),
   pilot_pickup_only: t("Сейчас доступен самовывоз.", "Pickup is available at the moment."),
   pilot_counter_only: t("Выберите оплату на кассе.", "Choose payment at the counter."),
   payment_expired: t("Время оплаты истекло. Если вы уже отправили деньги, обратитесь к бариста.", "The payment window expired. If you already paid, contact the barista."),
@@ -2034,11 +2037,11 @@ function renderExtras() {
   if (x.step === "syrup") return renderSyrupPicker(item, st);
   const v = item.variants.find(v => v.amount === st.size && (v.milk || null) === st.milk) || item.variants[0], base = sortPrice(item, v, st.flavor);
   if (x.step === "ask") return `<div class="extras"><div class="panel stack">
-    <h3>${t("Добавить что-нибудь?", "Anything to add?")}</h3>
+    <h3>${t("Добавить что-нибудь?", "Anything to add?", "需要加料吗？")}</h3>
     <div class="muted">${esc(addonGroupTitles(offered).join(" · "))} — ${esc(L(item.name))}</div>
-    <button class="btn" data-act="extras-none">${t("Нет, спасибо", "No, thanks")}</button>
-    <button class="btn line" data-act="extras-pick">${t("Да, выбрать добавки", "Yes, choose add-ons")}</button>
-    <button class="link" data-act="extras-close">${t("Отмена", "Cancel")}</button></div></div>`;
+    <button class="btn" data-act="extras-none">${t("Нет, спасибо", "No, thanks", "不用，谢谢")}</button>
+    <button class="btn line" data-act="extras-pick">${t("Да, выбрать добавки", "Yes, choose add-ons", "选择加料")}</button>
+    <button class="link" data-act="extras-close">${t("Отмена", "Cancel", "取消")}</button></div></div>`;
   const { found, similar } = searchAddons(offered, x.q);
   const extra = offered.filter(a => x.chosen.includes(a.id)).reduce((s, a) => s + a.price, 0);
   const free = found.filter(freeKitchenAddon), regular = found.filter(a => !freeKitchenAddon(a));
@@ -2048,17 +2051,17 @@ function renderExtras() {
       [addonGroupTitle(group), regular.filter(a => addonGroup(a.kind) === group)]),
   ];
   return `<div class="extras"><div class="panel tall">
-    <h3>${t("Добавки", "Add-ons")}</h3>
-    <input class="field" id="x-q" placeholder="${t("Найти: карамель, ваниль…", "Search: caramel, vanilla…")}" value="${esc(x.q)}" autocomplete="off">
-    ${x.q.trim() && !found.length ? `<div class="warn small" style="font-weight:600">${t("Такого нет. Попробуйте другое слово.", "Nothing like that. Try another word.")}</div>`
-      : similar ? `<div class="muted small" style="font-weight:600">${t("Точно такого нет — вот похожее:", "Not exactly — here is what is close:")}</div>` : ""}
+    <h3>${t("Добавки", "Add-ons", "加料")}</h3>
+    <input class="field" id="x-q" aria-label="${t("Найти добавку", "Search add-ons", "搜索加料")}" placeholder="${t("Найти: карамель, ваниль…", "Search: caramel, vanilla…", "搜索：焦糖、香草…")}" value="${esc(x.q)}" autocomplete="off">
+    ${x.q.trim() && !found.length ? `<div class="warn small" style="font-weight:600">${t("Такого нет. Попробуйте другое слово.", "Nothing like that. Try another word.", "未找到匹配的加料，请换个关键词。")}</div>`
+      : similar ? `<div class="muted small" style="font-weight:600">${t("Точно такого нет — вот похожее:", "Not exactly — here is what is close:", "未找到完全匹配的加料，以下是相似选项：")}</div>` : ""}
     <div class="list">${groups.map(([title, entries]) => `<div class="label">${title}</div>` + entries.map(a =>
-      `<button class="row" data-extra="${esc(a.id)}"><span style="font-size:20px">${x.chosen.includes(a.id) ? "✓" : "○"}</span>
+      `<button class="row" data-extra="${esc(a.id)}" aria-pressed="${x.chosen.includes(a.id)}"><span aria-hidden="true" style="font-size:20px">${x.chosen.includes(a.id) ? "✓" : "○"}</span>
         <span class="info"><span class="name word-label">${productText(addonName(a))}</span></span><span class="price" style="${a.price ? "" : "color:var(--muted)"}">${addonPrice(a)}</span></button>`).join("")).join("")}</div>
-    ${x.chosen.length ? `<div class="small" style="font-weight:600">${esc(offered.filter(a => x.chosen.includes(a.id)).map(addonName).join(", "))}</div>` : ""}
-    ${x.page ? `<button class="btn" data-act="extras-done">${t("Готово", "Done")}${extra ? " · +" + price(extra) : ""}</button>`
-      : `<button class="btn" data-act="extras-add">${t("В заказ", "Add to order")}${base != null ? " · " + price((base + extra) * st.qty) : ""}</button>`}
-    <button class="link" data-act="${x.page ? "extras-done-none" : "extras-none"}">${t("Без добавок", "Without add-ons")}</button></div></div>`;
+    ${x.chosen.length ? `<div class="small" style="font-weight:600">${S.lang === "zh" ? "已选：" : ""}${esc(offered.filter(a => x.chosen.includes(a.id)).map(addonName).join(addonSeparator()))}</div>` : ""}
+    ${x.page ? `<button class="btn" data-act="extras-done">${t("Готово", "Done", "完成")}${extra ? " · +" + price(extra) : ""}</button>`
+      : `<button class="btn" data-act="extras-add">${t("В заказ", "Add to order", "加入购物车")}${base != null ? " · " + price((base + extra) * st.qty) : ""}</button>`}
+    <button class="link" data-act="${x.page ? "extras-done-none" : "extras-none"}">${t("Без добавок", "Without add-ons", "不加料")}</button></div></div>`;
 }
 
 // ── Events ──────────────────────────────────────────────────────────────────
@@ -2219,7 +2222,7 @@ document.addEventListener("click", async (e) => {
     if (!c.busy && (S.cart[i]?.unit === "diameter" || requiresFlavor(S.cart[i]?.id) || (S.cart[i] && !resolve(S.cart[i])))) {
       S.cart.splice(i, 1);
       c.error = null;
-      if (!S.cart.length) c.sbpEarlyAccess = false;
+      if (!S.cart.length) c.sbpEarlyAccess = c.prepayRequired = false;
       store.set("cart", S.cart); render();
     }
     return;
@@ -2228,7 +2231,7 @@ document.addEventListener("click", async (e) => {
     const i = +(d.inc ?? d.dec), l = S.cart[i];
     l.quantity += d.inc ? 1 : -1;
     if (l.quantity <= 0) S.cart.splice(i, 1); else l.quantity = Math.min(20, l.quantity);
-    if (!S.cart.length) c.sbpEarlyAccess = false;
+    if (!S.cart.length) c.sbpEarlyAccess = c.prepayRequired = false;
     c.error = null;
     store.set("cart", S.cart); render(); return;
   }
@@ -2240,7 +2243,7 @@ document.addEventListener("click", async (e) => {
   if (d.day) { if (!c.busy) { c.day = +d.day; c.slot = null; render(); } return; }
   if (d.slot) { if (!c.busy) { c.slot = +d.slot; render(); } return; }
   if (["card", "cash", "sbp"].includes(d.pay)) {
-    if (c.busy || isDeliveryCheckout(c)) return;
+    if (c.busy || isDeliveryCheckout(c) || c.prepayRequired || (d.pay === "sbp" && !SHOW_OPTIONAL_SBP)) return;
     if (d.pay === "sbp") c.sbpEarlyAccess = !c.sbpEarlyAccess;
     else { c.sbpEarlyAccess = false; c.payment = d.pay; store.set("payment", d.pay); }
     c.error = null; render(); return;
@@ -2313,7 +2316,7 @@ document.addEventListener("click", async (e) => {
       if (extras) document.getElementById("item-add")?.focus({ preventScroll: true });
       break;
     }
-    case "empty": S.cart = []; c.sbpEarlyAccess = false; store.set("cart", S.cart); render(); break;
+    case "empty": S.cart = []; c.sbpEarlyAccess = c.prepayRequired = false; store.set("cart", S.cart); render(); break;
     case "dinein-mode": case "pickup-mode": case "delivery-mode": {
       const fulfillment = d.act.replace("-mode", "");
       if (!c.busy && c.fulfillment !== fulfillment) Object.assign(c, { fulfillment, day: 0, slot: null, error: null });
@@ -2398,7 +2401,7 @@ document.addEventListener("click", async (e) => {
       const delivery = isDeliveryCheckout(c), address = delivery ? deliveryAddressText(c.address) : "";
       if ((pre && !slot) || (delivery && (!address || deliveryAddressTooLong(address)))) { render(); break; }
       c.busy = true; c.error = null; render();
-      const payment = delivery || c.sbpEarlyAccess ? "sbp_early" : c.payment;
+      const payment = usesQrPayment(c) ? "sbp_early" : c.payment;
       const generation = sessionManager.generation;
       try {
         await refreshFlavorsForOrder();
@@ -2412,7 +2415,7 @@ document.addEventListener("click", async (e) => {
         if (generation !== sessionManager.generation) break;
         const { id, token: orderToken } = rows[0];
         setRef({ id, token: orderToken });
-        S.cart = []; store.set("cart", S.cart); c.comment = ""; c.slot = null; c.sbpEarlyAccess = false;
+        S.cart = []; store.set("cart", S.cart); c.comment = ""; c.slot = null; c.sbpEarlyAccess = c.prepayRequired = false;
         await refreshMyOrder();
         S.pay = payment === "sbp_early" && S.myOrder?.id === id && canPayEarly(S.myOrder) ? true : null;
       } catch (err) {
@@ -2421,8 +2424,9 @@ document.addEventListener("click", async (e) => {
         if (err.code === "insufficient_stock") await loadServer();
         if (err.code === "paused") { S.paused = true; }
         if (err.code === "bad_time" || err.code === "cake_preorder_too_soon") c.slot = null;
-        if (err.code === "login_required") { saveSession(null); c.sbpEarlyAccess = false; }
-        c.error = errorText(err);
+        if (err.code === "login_required") { saveSession(null); c.sbpEarlyAccess = c.prepayRequired = false; }
+        if (err.code === "prepay_required" && payment !== "sbp_early" && S.cart.length) c.prepayRequired = true;
+        else c.error = errorText(err);
       }
       c.busy = false; render(); break;
     }
@@ -2513,7 +2517,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json?v=2.0.23").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.24").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();
