@@ -3,7 +3,7 @@ if (!window.DADWeb) {
   throw new Error("DAD common.js did not load");
 }
 const { GUEST_DOMAIN, PHOTO_BUCKET, store, esc, productText, request: api, boundedRequest, parseSession, authUnavailable,
-  createSessionManager, createPhotoIndex, photoImage, syncPhotos, isStaffRole, ownerPhotoUrl } = window.DADWeb;
+  createSessionManager, createPhotoIndex, photoImage, syncPhotos, isStaffRole, ownerPhotoUrl, staffTitle, staffIdentity } = window.DADWeb;
 const CUTS = [8, 6, 4, 1];
 const ALLERGENS = {
   gluten: "Глютен", crustaceans: "Ракообразные", molluscs: "Моллюски", fish: "Рыба", eggs: "Яйца", milk: "Молоко/лактоза",
@@ -31,6 +31,7 @@ const emptyPastryHistory = () => ({ query: "", from: "", to: "", rows: [], more:
 
 const S = {
   session: store.get("session", null), role: null, roleState: null, tab: store.get("adminTab", "menu"),
+  mode: null, shift: {}, team: null,
   bundled: null, custom: [], prices: {}, photos: store.get("photos", {}), stop: new Set(), stock: {}, addons: [], promos: [], hours: null, paused: false,
   structure: null, folders: {},
   query: "", edit: null, addon: null, promo: null, audience: null, stats: null, statsFrom: null, statsTo: null,
@@ -64,6 +65,8 @@ const upsert = (table, rows) => authed("/rest/v1/" + table, { method: "POST", bo
 const enc = encodeURIComponent;
 const isAdmin = () => S.role === "admin" || S.role === "manager";
 const isPastry = () => S.role === "pastry";
+const onShift = () => S.mode === "shift" && Boolean(S.shift.data?.active_id);
+const mayWriteOff = () => isAdmin() || (S.role === "staff" && onShift());
 
 /** Readable text of a server error. */
 function problem(e) {
@@ -72,6 +75,10 @@ function problem(e) {
   if (t.includes("pastry_storage_reserved")) return "Часть запаса уже заказана. Сначала запишите передачу на витрину.";
   if (t.includes("pastry_storage_short")) return "На складе меньше, чем указано для передачи. Проверьте количество.";
   if (t.includes("pastry_storage_in_use")) return "На складе есть запас. Снять позицию с учёта нельзя. Списать можно только свободный остаток на витрине.";
+  if (t.includes("pastry_writeoff_exceeds_stock")) return "Списать больше доступного остатка нельзя.";
+  if (t.includes("pastry_bad_item")) return "Позиция или порция изменилась. Обновите каталог.";
+  if (t.includes("pastry_writeoff_reason_required")) return "Укажите причину списания.";
+  if (t.includes("shift_required")) return "Откройте смену, чтобы списывать остатки.";
   if (/too_many/.test(t)) return "Не больше 3 рассылок в сутки.";
   if (/flavor_exists/.test(t)) return "Такой вкус уже есть.";
   if (/bad_flavor/.test(t)) return "Введите название вкуса длиной до 60 символов.";
@@ -129,7 +136,7 @@ async function loadAll() {
   const generation = sessionManager.generation;
   const read = (path) => boundedRequest(signal => api(path, { signal }));
   void photoIndex.refresh();
-  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.24", { signal }).then(r => r.json())).then(menu => {
+  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.25", { signal }).then(r => r.json())).then(menu => {
     S.bundled = menu;
     renderCatalogWhenIdle();
   });
@@ -241,6 +248,12 @@ const TABS = [
 function render() {
   const root = document.getElementById("root");
   if (!S.session || !S.role) { root.innerHTML = renderLogin(); return; }
+  if (S.mode === "choose") { root.innerHTML = window.DADWeb.modeChoice(S.session, S.role, true); return; }
+  if (S.mode === "verify") {
+    root.innerHTML = `<main class="shift-entry">${renderShift()}
+      <button class="link" data-act="choose-mode">Сменить режим</button></main>`;
+    return;
+  }
   if (isAdmin() && S.tab === "intake" && S.pastryAct.report) {
     root.innerHTML = renderPastryActPreview(S.pastryAct.report);
     return;
@@ -251,16 +264,17 @@ function render() {
   }
   const tabs = TABS.filter(([id, , need]) => isPastry() ? id === "intake"
     : need === false || (need === true && isAdmin()) || (need === "owner" && S.role === "admin"));
+  tabs.unshift(["shift", "Моя смена"]);
   if (!tabs.some(t => t[0] === S.tab)) S.tab = tabs[0][0];
-  const content = { menu: renderMenu, sections: renderSections, stock: renderStock, intake: renderPastryIntake, promos: renderPromos, addons: renderAddons, hours: renderHours, stats: renderStats }[S.tab];
-  const body = S.catalogReady || (S.bundled && S.tab === "menu") || ["stats", "intake"].includes(S.tab) ? content()
+  const content = { shift: renderShift, menu: renderMenu, sections: renderSections, stock: renderStock, intake: renderPastryIntake, promos: renderPromos, addons: renderAddons, hours: renderHours, stats: renderStats }[S.tab];
+  const body = S.catalogReady || (S.bundled && S.tab === "menu") || ["shift", "stats", "intake"].includes(S.tab) ? content()
     : S.catalogError ? '<p class="error">Каталог пока недоступен.</p><button class="btn line" data-act="catalog-retry">Повторить</button>'
     : '<p class="sub" role="status">Загружаем каталог…</p>';
   const y = window.scrollY, panel = document.querySelector(".panel")?.scrollTop;
-  root.innerHTML = `<div class="layout"><nav><div class="brand"><div class="logo">DAD</div>Админка</div>
-    ${tabs.map(([id, title]) => `<button class="${S.tab === id ? "on" : ""}" data-tab="${id}">${isPastry() ? "Мои передачи" : title}</button>`).join("")}
-    <div class="who${isPastry() ? " pastry" : ""}">${esc(S.session.name || S.session.email.replace(GUEST_DOMAIN, "").replace("@dad.cafe", ""))} · ${{ admin: "владелец", manager: "управляющий", staff: "бариста", pastry: "кондитер" }[S.role]}<br>
-      <button class="link" data-act="signout">Выйти</button> · <a href="./">меню гостя</a></div></nav><main>${body}</main></div>`;
+  root.innerHTML = `<div class="layout"><nav><div class="brand"><div class="logo">DAD</div>${onShift() ? "На смене" : "Админка"}</div>
+    ${tabs.map(([id, title]) => `<button class="${S.tab === id ? "on" : ""}" data-tab="${id}">${isPastry() && id === "intake" ? "Мои передачи" : title}</button>`).join("")}
+    <div class="who">${staffIdentity(S.session, S.role)}<br>
+      <button class="link" data-act="signout">Выйти</button> · <a href="./#guest">Меню гостя</a></div></nav><main>${body}</main></div>`;
   window.scrollTo(0, y);
   const p = document.querySelector(".panel"); if (p && panel) p.scrollTop = panel;
   syncPhotos(root);
@@ -299,6 +313,7 @@ async function loadRole() {
     if (generation !== sessionManager.generation) return;
     S.role = isStaffRole(rows[0]?.role) ? rows[0].role : null;
     S.roleState = S.role ? "ready" : "denied";
+    if (S.role) S.mode = window.DADWeb.consumeMode("employee") ? "verify" : "choose";
   } catch {
     if (generation !== sessionManager.generation) return;
     S.roleState = "offline";
@@ -310,7 +325,12 @@ async function openStaffWorkspace() {
   const generation = sessionManager.generation;
   await loadRole();
   if (!S.role || generation !== sessionManager.generation) return;
-  if (S.tab === "stats") void loadStats();
+  if (S.mode === "verify") void updateShift();
+}
+
+async function loadWorkspace() {
+  const generation = sessionManager.generation;
+  if (S.tab === "stats" && S.role === "admin") { void loadStats(); void loadStaffHours(); }
   if (S.tab === "promos") void loadAudience();
   if (S.tab === "intake") void loadPastryIntake();
   try { await loadAll(); }
@@ -327,6 +347,8 @@ async function openStaffWorkspace() {
 
 function clearWorkspace() {
   closePromoPost();
+  S.mode = S.team = null;
+  S.shift = {};
   S.structure = null;
   S.folders = {};
   S.promoPosts = [];
@@ -340,6 +362,119 @@ function clearWorkspace() {
   S.pastryAct = { day: "", busy: false, error: null, report: null };
   S.stockChange = null;
   S.writeoff = { day: "", report: null, busy: false, error: null };
+}
+
+// ── Personal shift ──────────────────────────────────────────────────────────
+// Enable together with the server-side radius check after the test period.
+const REQUIRE_SHIFT_LOCATION = false;
+const timedRpc = (name, body) => boundedRequest(signal => authed("/rest/v1/rpc/" + name, { method: "POST", body, signal }));
+const shiftTime = new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Vladivostok", dateStyle: "short", timeStyle: "short" });
+function durationText(seconds) {
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
+  return Math.floor(minutes / 60) + " ч " + String(minutes % 60).padStart(2, "0") + " мин";
+}
+
+function renderShift() {
+  const { data, busy, error } = S.shift;
+  const active = Boolean(data?.active_id), disabled = busy ? "disabled" : "";
+  const heading = active ? "Смена открыта" : data ? "Смена не открыта" : "Моя смена";
+  const since = active ? Math.max(0, (Date.parse(data.server_now) - Date.parse(data.started_at)) / 1000) : 0;
+  const busyLabel = busy === "open" ? "Проверяем местоположение…" : busy === "close" ? "Завершаем смену…" : "Проверяем смену…";
+  const history = data?.history?.filter(row => row.ended_at) || [];
+  return `<section class="shift">
+    <h1>Моя смена</h1><p class="sub">${staffIdentity(S.session, S.role)}</p>
+    <div class="card shift-actions">
+      <strong class="${active ? "ok" : ""}">${heading}</strong>
+      ${active ? `<span>С ${shiftTime.format(new Date(data.started_at))} · ${durationText(since)}</span>` : ""}
+      ${busy ? `<span role="status">${busyLabel}</span>` : ""}
+      ${error ? `<div class="error" role="alert">${esc(error)}</div>` : ""}
+      ${!onShift() && data ? `${REQUIRE_SHIFT_LOCATION ? "<p>Для входа в смену нужно быть в радиусе 20 м от кофейни. Разрешите точную геолокацию. Место проверим один раз, без дальнейшего отслеживания.</p>" : ""}
+        <button class="btn" data-act="shift-open" ${disabled}>${active ? "Продолжить смену" : "Открыть смену"}</button>` : ""}
+      ${active ? `<button class="btn danger" data-act="shift-close" ${disabled}>Завершить смену</button>
+        <span class="small">При выходе из аккаунта или переходе в меню гостя смена останется открытой.</span>` : ""}
+      ${error || (data && !busy) ? `<button class="link" data-act="shift-refresh" ${disabled}>Обновить данные</button>` : ""}
+    </div>
+    ${isAdmin() && S.mode === "verify" ? `<button class="btn line" data-act="remote-admin" ${["open", "close"].includes(busy) ? "disabled" : ""}>Открыть админку без входа в смену</button>` : ""}
+    ${data ? `<div class="grid2">
+      <div class="tile"><b>${durationText(data.today_seconds)}</b><span>Сегодня</span></div>
+      <div class="tile"><b>${durationText(data.month_seconds)}</b><span>За месяц</span></div>
+    </div><span class="small">Время Владивостока. Учитывается текущая смена.</span>
+    ${history.length ? `<h2>Последние смены</h2><ul class="intake-history">${history.map(row => `<li>
+      <b>${durationText(row.seconds)}</b><br>${shiftTime.format(new Date(row.started_at))} — ${shiftTime.format(new Date(row.ended_at))}
+    </li>`).join("")}</ul>` : ""}` : ""}
+  </section>`;
+}
+
+function shiftError(error) {
+  const text = error?.message || "";
+  if (REQUIRE_SHIFT_LOCATION) {
+    if (text.includes("shift_too_far")) return "Вы слишком далеко от кофейни. Подойдите ближе, в радиус 20 м.";
+    if (text.includes("shift_inaccurate")) return "Для входа нужна точность до 20 м. Включите точное местоположение и повторите попытку.";
+    if (text.includes("shift_location_expired")) return "Местоположение устарело. Повторите проверку.";
+    if (error?.code === 1) return "Нет доступа к геолокации. Разрешите её для этого сайта в настройках браузера и повторите проверку.";
+    if (error?.code === 2 || error?.code === 3) return "Не удалось определить местоположение. Включите геолокацию и повторите проверку.";
+  }
+  if (text.includes("forbidden")) return "Нет доступа. Проверьте, что вы вошли в аккаунт сотрудника.";
+  return "Не удалось проверить смену. Обновите данные и повторите попытку.";
+}
+
+async function shiftLocation() {
+  if (!REQUIRE_SHIFT_LOCATION) return { p_lat: null, p_lon: null, p_accuracy: null, p_measured_at: null };
+  if (!navigator.geolocation) throw { code: 2 };
+  const { coords, timestamp } = await new Promise((resolve, reject) =>
+    navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }));
+  if (!Number.isFinite(timestamp) || Date.now() - timestamp > 60000) throw new Error("shift_location_expired");
+  if (!Number.isFinite(coords.accuracy) || coords.accuracy <= 0 || coords.accuracy > 20) throw new Error("shift_inaccurate");
+  return { p_lat: coords.latitude, p_lon: coords.longitude,
+    p_accuracy: coords.accuracy, p_measured_at: new Date(timestamp).toISOString() };
+}
+
+async function updateShift(action = "read", quiet = false) {
+  const shift = S.shift;
+  if (!S.role || shift.busy || (quiet && (shift.refreshing || document.hidden))) return;
+  const id = shift.data?.active_id;
+  if (action === "close" && (!id || !confirm("Завершить текущую смену?"))) return;
+  const request = shift.request = {};
+  if (quiet) shift.refreshing = true;
+  else {
+    shift.refreshing = false;
+    shift.busy = action;
+    shift.error = "";
+    render();
+  }
+  const current = () => S.shift === shift && shift.request === request;
+  try {
+    let data;
+    if (action === "open") {
+      const position = await shiftLocation();
+      if (!current()) return;
+      data = await timedRpc("open_staff_shift", position);
+    } else if (action === "close") data = await timedRpc("close_staff_shift", { p_shift_id: id });
+    else data = await timedRpc("staff_shift_state", {});
+    if (!current()) return;
+    if (!data || (action === "open" && !data.active_id)) throw new Error("shift_unavailable");
+    shift.data = data;
+    if (action === "open") {
+      S.mode = "shift";
+      S.tab = "shift";
+      void loadWorkspace();
+    } else if (action === "close" || (S.mode === "shift" && id !== data.active_id)) {
+      S.mode = "verify";
+      S.tab = "shift";
+      S.stockChange = null;
+      S.pastryAct.report = S.writeoff.report = null;
+      window.scrollTo(0, 0);
+      if (action === "close") toast("Смена завершена");
+    }
+  } catch (error) {
+    if (current() && !quiet) shift.error = shiftError(error);
+  } finally {
+    if (current()) {
+      shift.busy = null;
+      shift.refreshing = false;
+      if (!quiet || S.mode === "verify" || S.tab === "shift") render();
+    }
+  }
 }
 
 // ── Owner's menu folders ────────────────────────────────────────────────────
@@ -586,7 +721,7 @@ function renderMenu() {
       return `<tr class="${S.catalogReady ? "click" : ""}" data-edit="${esc(it.id)}"><td style="width:56px">${productPhoto(it.id)}</td>
         <td><b>${productText(it.name.ru)}</b>${it.hidden ? '<span class="tag w">скрыто</span>' : ""}${stopped ? '<span class="tag w">стоп</span>' : ""}${!r.bundled ? '<span class="tag">добавлено</span>' : r.edited ? '<span class="tag">изменено</span>' : ""}
           <div class="small muted">${productText(it.name.en || "")}${it.flavors ? ` · ${it.flavors.length} вкусов/сортов` : ""}</div></td>
-        <td class="small">${esc(prices)}</td><td class="small">${left ? `осталось ${stockText(left)}` : ""}</td></tr>`;
+        <td class="small">${esc(prices)}</td><td class="small">${left ? `осталось ${exactStockText(left.left_units, left.cut)}` : ""}</td></tr>`;
     }).join("");
   }
   const milks = [["lactoseFree", "Безлактозное"], ["banana", "Банановое"], ["coconut", "Кокосовое"], ["almond", "Миндальное"]];
@@ -1210,11 +1345,6 @@ async function uploadPhoto(id, file) {
 }
 
 // ── What is left and the stop-list ──────────────────────────────────────────
-function stockText(row) {
-  if (!row.cut) return row.left_units + " шт";
-  const w = Math.floor(row.left_units / 24), e = Math.floor((row.left_units % 24) / 3);
-  return w && e ? `${w} целый и ${e}/8` : w ? `${w} ${w === 1 ? "целый" : "целых"}` : `${e}/8`;
-}
 function exactStockText(units, cut) {
   if (units == null) return "Не учитывается";
   if (!cut) return units + " шт.";
@@ -1224,41 +1354,51 @@ function exactStockText(units, cut) {
   const fraction = `${remainder / divisor}/${24 / divisor} торта`;
   return whole ? `${whole} целых + ${fraction}` : fraction;
 }
-function openStockChange(key) {
+function stockActionAllowed(action, current) {
+  if (action === "write_off") return mayWriteOff() && current > 0;
+  return (isAdmin() || (S.role === "staff" && onShift())) && (action === "adjust" || (action === "untrack" && current != null));
+}
+function openStockChange(key, mode = "adjust") {
   const entry = pastryIntakeEntries().find(row => row.key === key);
-  if (!entry || !isAdmin()) return;
   const current = S.stock[key]?.left_units ?? null;
-  S.stockChange = { ...entry, current, mode: current > 0 ? "write_off" : "adjust", busy: false, error: "", request: null };
+  if (!entry || !stockActionAllowed(mode, current)) return;
+  S.stockChange = { ...entry, current, mode, busy: false, error: "", request: null };
   render();
+  document.getElementById("stock-action")?.focus();
 }
 function renderStockChange() {
   const edit = S.stockChange;
   if (!edit) return "";
   const disabled = edit.busy ? "disabled" : "";
-  const portionFields = edit.portions.map(portion => `<label>${esc(edit.counted === "cut" ? cutText(portion) : "Штук")}<input class="field" data-stock-portion="${portion}" type="number" min="0" max="100000" step="1" placeholder="0" ${disabled}></label>`).join("");
+  const cut = edit.counted === "cut", writingOff = edit.mode === "write_off";
+  const portionTitle = size => cut ? size === 1 ? "Целые торты" : "Кусочки по 1/" + size : "Штук";
+  const portionFields = edit.portions.map(portion => `<label>${portionTitle(portion)}
+    <input class="field" data-stock-portion="${portion}" type="number" inputmode="numeric" min="0" max="100000" step="1" placeholder="0" ${disabled}></label>`).join("");
+  const actions = { adjust: "Указать остаток", write_off: "Списать", untrack: "Снять с учёта" };
   return `<div class="drawer-bg" data-act="stock-change-close"></div><section class="panel" aria-label="Изменение остатка">
-    <div class="row" style="justify-content:space-between"><h2>Изменение остатка</h2><button class="link" data-act="stock-change-close" ${disabled}>Закрыть</button></div>
-    <p><b>${esc(edit.title)}</b><br>Доступно для продажи · ${esc(exactStockText(edit.current, edit.counted === "cut"))}</p>
-    <p class="note">В общий остаток входят витрина и склад кондитера. Заказанные порции уже вычтены. Списывать можно только с витрины.</p>
+    <div class="row" style="justify-content:space-between"><h2>${actions[edit.mode]}</h2><button class="link" data-act="stock-change-close" ${disabled}>Закрыть</button></div>
+    <p><b>${esc(edit.title)}</b><br>Доступно для продажи · ${esc(exactStockText(edit.current, cut))}</p>
     <label class="f" for="stock-action">Действие</label><select class="field" id="stock-action" ${disabled}>
-      <option value="adjust" ${edit.mode === "adjust" ? "selected" : ""}>Исправить остаток</option>
-      ${edit.current > 0 ? `<option value="write_off" ${edit.mode === "write_off" ? "selected" : ""}>Списать</option>` : ""}
-      ${edit.current != null ? `<option value="untrack" ${edit.mode === "untrack" ? "selected" : ""}>Снять с учёта</option>` : ""}
+      ${Object.entries(actions).filter(([mode]) => stockActionAllowed(mode, edit.current)).map(([mode, title]) =>
+        `<option value="${mode}" ${edit.mode === mode ? "selected" : ""}>${title}</option>`).join("")}
     </select>
-    ${edit.mode === "adjust" ? `<label class="f">Общий остаток без заказанных порций</label><div class="intake-fields">${portionFields}</div>`
-      : edit.mode === "write_off" ? `<div class="grid2"><div><label class="f" for="stock-quantity">Количество</label><input class="field" id="stock-quantity" type="number" min="1" max="100000" step="1" ${disabled}></div>
-        <div><label class="f" for="stock-portion">Порция</label><select class="field" id="stock-portion" ${disabled}>${edit.portions.map(portion => `<option value="${portion}">${esc(edit.counted === "cut" ? cutText(portion) : "Штука")}</option>`).join("")}</select></div></div>` : ""}
-    <label class="f" for="stock-reason">${edit.mode === "write_off" ? "Причина списания *" : "Причина (по желанию)"}</label>
-    <input class="field" id="stock-reason" maxlength="200" ${disabled}>
+    ${edit.mode === "adjust" ? `<p>Укажите, сколько осталось всего. В общий остаток входят витрина и склад кондитера без заказанных порций. Это количество заменит прежнее без списания.</p>
+      <div class="intake-fields">${portionFields}</div>`
+      : writingOff ? `<p>Количество вычтем из свободного остатка на витрине. Списание попадёт в журнал.</p>
+        <div class="grid2"><div><label class="f" for="stock-quantity">Количество</label><input class="field" id="stock-quantity" type="number" inputmode="numeric" min="1" max="100000" step="1" ${disabled}></div>
+        <div><label class="f" for="stock-portion">Порция</label><select class="field" id="stock-portion" ${disabled}>${edit.portions.map(size => `<option value="${size}">${cut ? size === 1 ? "Целый торт" : "Кусочек 1/" + size : "Штука"}</option>`).join("")}</select></div></div>`
+      : "<p>Количество больше не будет ограничивать продажи этой позиции.</p>"}
+    ${isAdmin() || writingOff ? `<label class="f" for="stock-reason">${writingOff ? "Причина списания *" : "Причина (по желанию)"}</label>
+      <input class="field" id="stock-reason" maxlength="200" ${writingOff ? "required" : ""} ${disabled}>` : ""}
     <p class="error" id="stock-change-error" role="alert">${esc(edit.error)}</p>
-    <button class="btn" data-act="stock-change-save" ${disabled}>${edit.mode === "write_off" ? "Списать" : "Сохранить"}</button>
+    <button class="btn" data-act="stock-change-save" ${disabled}>${edit.mode === "adjust" ? "Сохранить остаток" : actions[edit.mode]}</button>
   </section>`;
 }
 async function saveStockChange() {
   const edit = S.stockChange;
-  if (!edit || !isAdmin() || edit.busy) return;
+  if (!edit || edit.busy || !stockActionAllowed(edit.mode, edit.current)) return;
   const showError = message => { document.getElementById("stock-change-error").textContent = message; };
-  const cut = edit.counted === "cut", reason = val("stock-reason").trim();
+  const cut = edit.counted === "cut", reason = document.getElementById("stock-reason")?.value.trim() || "";
   let quantity = null, portion = null;
   if (edit.mode === "write_off") {
     quantity = Number(val("stock-quantity"));
@@ -1267,7 +1407,7 @@ async function saveStockChange() {
   } else if (edit.mode === "adjust") {
     const inputs = [...document.querySelectorAll("[data-stock-portion]")];
     const amounts = inputs.map(input => Number(input.value || "0"));
-    if (inputs.every(input => input.value === "") || amounts.some(amount => !Number.isInteger(amount) || amount < 0))
+    if (inputs.some(input => !input.validity.valid) || inputs.every(input => input.value === "") || amounts.some(amount => !Number.isInteger(amount) || amount < 0))
       return showError("Укажите фактическое количество. Если остатка нет, введите 0.");
     quantity = amounts.reduce((total, amount, index) => total + amount * (cut ? 24 / Number(inputs[index].dataset.stockPortion) : 1), 0);
     if (quantity > 100000) return showError("Количество превышает допустимый предел.");
@@ -1280,16 +1420,32 @@ async function saveStockChange() {
   const controls = document.querySelectorAll(".panel input, .panel select, .panel button");
   controls.forEach(control => { control.disabled = true; });
   try {
-    await rpc("adjust_pastry_stock", { ...form, p_request_id: edit.request.id });
+    if (isAdmin() || edit.mode === "write_off") {
+      await rpc("adjust_pastry_stock", { ...form, p_request_id: edit.request.id });
+    } else {
+      // Baristas retain their direct stock-count access. Guard against overwriting a concurrent order.
+      const row = { item_id: edit.key, cut, left_units: quantity };
+      if (edit.current == null) await authed("/rest/v1/stock", { method: "POST", body: [row] });
+      else {
+        const changed = await authed(`/rest/v1/stock?item_id=eq.${enc(edit.key)}&left_units=eq.${edit.current}`, {
+          method: edit.mode === "untrack" ? "DELETE" : "PATCH",
+          ...(edit.mode === "adjust" ? { body: { cut, left_units: quantity } } : {}), prefer: "return=representation",
+        });
+        if (!changed?.length) throw new Error("pastry_stock_changed");
+      }
+    }
+    if (S.stockChange !== edit) return;
     await loadAll();
+    if (S.stockChange !== edit) return;
     S.stockChange = null;
     render();
     toast("Остаток обновлён");
   } catch (error) {
     if (S.stockChange !== edit) return;
-    if (String(error.message).includes("pastry_stock_changed")) {
+    if (/pastry_stock_changed|23505/.test(error.message)) {
       await loadAll().catch(() => {});
       edit.current = S.stock[edit.key]?.left_units ?? null;
+      if (!stockActionAllowed(edit.mode, edit.current)) edit.mode = "adjust";
       edit.error = "Остаток уже изменился. Проверьте новое количество.";
       edit.busy = false;
       render();
@@ -1354,16 +1510,11 @@ function renderStock() {
   const line = (title, key, counted) => {
     const left = S.stock[key], on = !S.stop.has(key);
     return `<tr><td>${productText(title)}</td>
-      <td><button class="switch ${on ? "on" : ""}" data-stop="${esc(key)}" title="${on ? "В наличии" : "В стоп-листе"}"></button></td>
+      <td><button class="switch ${on ? "on" : ""}" data-stop="${esc(key)}" role="switch" aria-checked="${on}" aria-label="В продаже · ${esc(title)}"></button></td>
       <td class="small ${on ? "" : "warn"}">${on ? "в наличии" : "стоп-лист"}</td>
-      <td>${counted && isAdmin() ? `<div class="row"><b>${esc(exactStockText(left?.left_units, counted === "cut"))}</b>
-        <button class="btn line sm" data-stock-change="${esc(key)}">Изменить</button></div>` : counted ? `<div class="row">${counted === "cut"
-        ? `<input class="field" type="number" min="0" style="width:70px" id="w-${esc(key)}" value="${left ? Math.floor(left.left_units / 24) : ""}" placeholder="целых"> целых +
-           <input class="field" type="number" min="0" max="7" style="width:64px" id="e8-${esc(key)}" value="${left ? Math.floor((left.left_units % 24) / 3) : ""}" placeholder="0"> × 1/8`
-        : `<input class="field" type="number" min="0" style="width:80px" id="w-${esc(key)}" value="${left ? left.left_units : ""}" placeholder="шт"> шт`}
-        <button class="btn sm" data-count="${esc(key)}" data-cut="${counted === "cut" ? 1 : 0}">OK</button>
-        ${left ? `<button class="link small" data-uncount="${esc(key)}">не считать</button>` : ""}
-        ${left ? `<span class="small ${left.left_units ? "" : "warn"}">сейчас: ${left.left_units ? stockText(left) : "закончилось"}</span>` : ""}</div>` : ""}</td></tr>`;
+      <td>${counted ? `<div class="row stock-controls"><b>${esc(exactStockText(left?.left_units, counted === "cut"))}</b>
+        <button class="btn line sm" data-stock-change="${esc(key)}">Указать остаток</button>
+        ${stockActionAllowed("write_off", left?.left_units) ? `<button class="btn danger sm" data-stock-change="${esc(key)}" data-action="write_off">Списать</button>` : ""}</div>` : ""}</td></tr>`;
   };
   let html = "";
   for (const s of sections()) for (const c of s.categories) {
@@ -1371,7 +1522,7 @@ function renderStock() {
     if (!list.length) continue;
     html += `<tr class="cat"><td colspan="4">${esc(s.title)} · ${esc(c.title)}</td></tr>`;
     for (const r of list) {
-      for (const { title, key, counted } of stockEntries(r)) html += line(title, key, counted);
+      for (const { title, key, counted } of stockEntries(r)) html += line(key === r.item.id ? title : r.item.name.ru + " " + title, key, counted);
     }
   }
   return `<h1>Остатки и стоп-лист</h1><p class="sub">${isAdmin() ? "Остаток для продажи включает витрину и склад кондитера. Заказанные порции уже вычтены." : "Укажите, сколько осталось. При оформлении заказа остаток уменьшается автоматически."}</p>
@@ -1382,7 +1533,7 @@ function renderStock() {
     ${isAdmin() ? `<div class="row intake-actions" style="margin-bottom:12px"><label>Дата списаний <input type="date" id="writeoff-day" value="${esc(S.writeoff.day || vlDate.format())}"></label>
       <button class="btn line sm" data-act="writeoff-open" ${S.writeoff.busy ? "disabled" : ""}>Журнал и бланк списания</button></div>
       ${S.writeoff.error ? `<p class="error" role="alert">${esc(S.writeoff.error)}</p>` : ""}` : ""}
-    <div class="table-scroll"><table><thead><tr><th>Позиция</th><th></th><th></th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table></div>${isAdmin() ? renderStockChange() : ""}`;
+    <div class="table-scroll"><table class="stock-table"><thead><tr><th>Позиция</th><th></th><th></th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table></div>${renderStockChange()}`;
 }
 
 // ── Pastry handoffs ─────────────────────────────────────────────────────────
@@ -2092,6 +2243,29 @@ async function saveHours() {
 // ── Statistics (the owner) ──────────────────────────────────────────────────
 const ymd = (d) => d.toISOString().slice(0, 10);
 const vlToday = () => new Date(Date.now() + 10 * 3600e3);
+async function loadStaffHours(month = S.team?.month || vlDate.format().slice(0, 7)) {
+  if (S.role !== "admin" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
+  const team = S.team = { month };
+  render();
+  try {
+    team.rows = await timedRpc("staff_monthly_hours", { p_month: month + "-01" });
+  } catch { team.error = "Не удалось загрузить часы сотрудников. Попробуйте ещё раз."; }
+  if (team === S.team && S.tab === "stats") render();
+}
+function renderStaffHours() {
+  const team = S.team;
+  if (S.role !== "admin" || !team) return "";
+  return `<section class="card" style="margin-bottom:16px"><div class="row intake-actions">
+    <h2 style="margin:0">Смены сотрудников</h2><div class="row menu-tools">
+    <input aria-label="Месяц смен" type="month" class="field" id="shift-month" style="width:auto;max-width:100%" value="${esc(team.month)}">
+    <button class="btn line sm" data-act="shift-month">Показать</button></div></div>
+    ${team.error ? `<p class="error" role="alert">${team.error}</p>` : !team.rows ? '<p role="status">Загрузка…</p>' :
+      !team.rows.length ? "<p>В этом месяце смен ещё нет.</p>" :
+      `<div class="table-scroll"><table><thead><tr><th>Сотрудник</th><th>Смен</th><th>Отработано</th></tr></thead>
+        <tbody>${team.rows.map(row => `<tr><td>${esc(row.employee)} · ${staffTitle(row.role)}${row.active ? ' <b class="ok">На смене</b>' : ""}</td>
+        <td>${row.shift_count}</td><td>${durationText(row.seconds)}</td></tr>`).join("")}</tbody></table></div>`}
+  </section>`;
+}
 function setPeriod(kind) {
   const today = vlToday(), d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
   if (kind === "day") { S.statsFrom = S.statsTo = ymd(d); }
@@ -2125,7 +2299,7 @@ function bars(title, rows) {
 function renderStats() {
   if (!S.statsFrom) setPeriod("week");
   const st = S.stats, s = st?.sum;
-  const head = `<h1>Статистика</h1><p class="sub">Выданные заказы из приложения и оплаченные, за которыми не пришли; предзаказы — по дню выдачи.</p>
+  const head = `<h1>Статистика</h1>${renderStaffHours()}<p class="sub">Выданные заказы из приложения и оплаченные, за которыми не пришли. Предзаказы учитываются по дню выдачи.</p>
     <div class="row" style="flex-wrap:wrap;margin-bottom:16px">${[["day", "Сегодня"], ["week", "Неделя"], ["month", "Месяц"], ["30", "30 дней"]].map(([k, t]) => `<button class="chip ${S.period === k ? "on" : ""}" data-period="${k}">${t}</button>`).join("")}
       <input class="field" type="date" id="s-from" value="${S.statsFrom}" style="width:160px"> — <input class="field" type="date" id="s-to" value="${S.statsTo}" style="width:160px">
       <button class="btn sm" data-act="stats-dates">Показать</button>${s ? `<button class="btn line sm" data-act="csv">Выгрузить в Excel (CSV)</button>` : ""}</div>`;
@@ -2256,7 +2430,7 @@ document.addEventListener("error", (ev) => {
   if (note) note.hidden = false;
 }, true);
 document.addEventListener("change", async (ev) => {
-  if (ev.target.id === "stock-action" && isAdmin() && S.stockChange && !S.stockChange.busy) {
+  if (ev.target.id === "stock-action" && S.stockChange && !S.stockChange.busy && stockActionAllowed(ev.target.value, S.stockChange.current)) {
     S.stockChange.mode = ev.target.value;
     S.stockChange.error = "";
     return render();
@@ -2335,19 +2509,34 @@ document.addEventListener("change", async (ev) => {
   }
 });
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-tab],[data-act],[data-folder],[data-history-days],[data-unplan],[data-edit],[data-unit],[data-portion],[data-allergen],[data-stop],[data-count],[data-uncount],[data-stock-change],[data-promo],[data-promo-post],[data-addon],[data-target],[data-expand],[data-day],[data-kind],[data-period]");
+  const el = ev.target.closest("[data-tab],[data-act],[data-folder],[data-history-days],[data-unplan],[data-edit],[data-unit],[data-portion],[data-allergen],[data-stop],[data-stock-change],[data-promo],[data-promo-post],[data-addon],[data-target],[data-expand],[data-day],[data-kind],[data-period]");
   if (!el) return;
   const d = el.dataset;
   if (!S.role) {
     if (d.act === "staff-retry" && S.roleState === "offline") void openStaffWorkspace();
     return;
   }
-  if (isPastry() && d.tab !== "intake" && !["signout", "intake-save", "intake-refresh", "storage-start", "storage-cancel", "storage-save"].includes(d.act)) return;
+  if (d.act === "signout") { sessionManager.signOut(); return render(); }
+  if (["open", "close"].includes(S.shift.busy)) return;
+  if (d.act === "choose-mode") { S.mode = "choose"; S.shift = {}; return render(); }
+  if (d.act === "employee") { S.mode = "verify"; return updateShift(); }
+  if (d.act === "shift-refresh") return updateShift();
+  if (d.act === "shift-open") return updateShift("open");
+  if (d.act === "shift-close") return updateShift("close");
+  if (d.act === "remote-admin" && isAdmin()) {
+    S.mode = "remote";
+    S.tab = store.get("adminTab", "menu");
+    render();
+    return loadWorkspace();
+  }
+  if (S.mode === "choose" || S.mode === "verify") return;
+  if (isPastry() && !["intake", "shift"].includes(d.tab) && !["intake-save", "intake-refresh", "storage-start", "storage-cancel", "storage-save"].includes(d.act)) return;
   if (d.folder) return folderAction(d.folder, d.id);
   if (d.historyDays) return selectPastryHistoryDays(d.historyDays);
-  if (d.stockChange) return openStockChange(d.stockChange);
-  if (d.tab) { S.tab = d.tab; store.set("adminTab", d.tab); S.query = ""; S.stockChange = null; render();
-    if (d.tab === "stats" && !S.stats) loadStats();
+  if (d.stockChange) return openStockChange(d.stockChange, d.action);
+  if (d.tab) { S.tab = d.tab; if (S.tab !== "shift") store.set("adminTab", d.tab); S.query = ""; S.stockChange = null; render();
+    if (d.tab === "shift") void updateShift();
+    if (d.tab === "stats" && S.role === "admin") { if (!S.stats) void loadStats(); void loadStaffHours(); }
     if (d.tab === "promos") loadAudience();
     if (d.tab === "intake") void loadPastryIntake();
     return; }
@@ -2363,19 +2552,11 @@ document.addEventListener("click", async (ev) => {
     } catch (e) { toast(problem(e)); }
     return render();
   }
-  if (d.count) {
-    const key = d.count;
-    const cut = d.cut === "1";
-    const w = Math.max(0, parseInt(val("w-" + key)) || 0), e8 = Math.max(0, Math.min(7, parseInt(val("e8-" + key)) || 0));
-    try { await upsert("stock", [{ item_id: key, cut, left_units: cut ? w * 24 + e8 * 3 : w }]); await loadAll(); toast("Остаток сохранён"); } catch (e) { toast(problem(e)); }
-    return render();
-  }
   if (d.unplan) {
     if (!confirm("Отменить запланированную рассылку?")) return;
     try { await authed(`/rest/v1/broadcasts?id=eq.${enc(d.unplan)}`, { method: "DELETE" }); await loadAudience(); } catch (e) { toast(problem(e)); }
     return;
   }
-  if (d.uncount) { try { await authed(`/rest/v1/stock?item_id=eq.${enc(d.uncount)}`, { method: "DELETE" }); await loadAll(); } catch (e) { toast(problem(e)); } return render(); }
   if (d.promoPost && isAdmin()) {
     const post = S.promoPosts.find(p => p.id === d.promoPost);
     if (post) openPromoPost(post);
@@ -2402,10 +2583,7 @@ document.addEventListener("click", async (ev) => {
   if (d.period) { setPeriod(d.period); return loadStats(); }
   switch (d.act) {
     case "catalog-retry":
-      S.catalogError = false; render(); return openStaffWorkspace();
-    case "signout":
-      sessionManager.signOut();
-      return render();
+      S.catalogError = false; render(); return loadWorkspace();
     case "pastry-act-open": return openPastryAct();
     case "pastry-act-close": return closePastryAct();
     case "pastry-act-print": if (isAdmin() && S.pastryAct.report) window.print(); return;
@@ -2500,6 +2678,7 @@ document.addEventListener("click", async (ev) => {
       try { await upsert("settings", [{ key: "milk_extra", value }]); S.milkExtra = value; toast("Доплата за молоко сохранена"); } catch (e) { toast(problem(e)); }
       return render();
     }
+    case "shift-month": return loadStaffHours(val("shift-month"));
     case "stats-dates": S.statsFrom = val("s-from"); S.statsTo = val("s-to"); S.period = null; return loadStats();
     case "csv": return downloadCsv();
   }
@@ -2518,8 +2697,13 @@ window.addEventListener("storage", event => {
   else render();
 });
 window.setInterval(syncPastryBalances, 30000);
+function syncShift() {
+  if (S.mode === "shift" || (S.mode === "remote" && S.tab === "shift")) void updateShift("read", true);
+}
+window.setInterval(syncShift, 60000);
 document.addEventListener("visibilitychange", () => {
   void syncPastryBalances();
+  syncShift();
   if (!document.hidden && S.role) void photoIndex.refresh();
 });
 window.addEventListener("online", () => {

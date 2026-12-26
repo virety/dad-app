@@ -24,6 +24,7 @@ const ALLERGENS = {
 const MILKS = { regular: ["Обычное", "Regular"], lactoseFree: ["Безлактозное", "Lactose-free"], banana: ["Банановое", "Banana"],
   coconut: ["Кокосовое", "Coconut"], almond: ["Миндальное", "Almond"] };
 const PAYMENTS = { sbp: ["СБП по QR", "SBP by QR"], card: ["Картой на кассе", "Card at the counter"], cash: ["Наличными", "Cash"] };
+const OFFER_DELIVERY = false; // Only new checkout is paused. Existing delivery orders still use their own status and payment.
 const SHOW_OPTIONAL_SBP = false; // Delivery and payment for existing orders still use QR.
 const STATUS = {
   unpaid: ["Оплатите заказ — после оплаты он уйдёт баристе", "Please pay — then the order goes to the barista"],
@@ -71,6 +72,7 @@ function deliveryAddressText({ street, house, apartment, details }) {
   return [DELIVERY_CITY, street, "д. " + house, apartment && "кв. " + apartment, addressPart(details)].filter(Boolean).join(", ");
 }
 const deliveryAddressTooLong = (address) => Array.from(address).length > DELIVERY_ADDRESS_MAX;
+const savedFavorites = store.get("favorites", []);
 const savedCart = store.get("cart", []);
 const LANGUAGES = ["ru", "en", "zh"];
 const savedLanguage = store.get("lang", (navigator.language || "ru").toLowerCase().split("-")[0]);
@@ -82,7 +84,9 @@ const S = {
   tab: "menu", section: "kitchen", query: "", freshItems: [], promoPosts: freshPromoCache ? savedPromoPosts.posts : [], promoPostId: null,
   bundled: null, menu: null, custom: store.get("catalogRows", []), structure: store.get("menuStructure", null), prices: {}, stop: new Set(store.get("stop", [])), photos: store.get("photos", {}), paused: false, hours: store.get("hours", null), addons: store.get("addons", []), promos: store.get("promos", []), milkExtra: store.get("milkExtra", {}), stock: {}, extras: null,
   cart: Array.isArray(savedCart) ? savedCart.filter(line => typeof line?.id === "string").map(({ item_comment, ...line }) => line) : [],
+  favorites: new Set(Array.isArray(savedFavorites) ? savedFavorites : []), showHistory: false, olderOrders: [], olderBusy: false, olderEnd: false,
   session: store.get("session", null), myRef: store.get("myRef", null),
+  guestMode: window.DADWeb.consumeMode("guest"), roleChecked: false,
   myOrder: null, history: [], item: null, pay: null,
   checkout: { name: store.get("name", ""), comment: "", later: false, day: 0, slot: null,
     fulfillment: "pickup", address: store.get("deliveryAddress", null) || migrateDeliveryAddress(store.get("address", "")),
@@ -238,7 +242,7 @@ async function api(path, options) {
   } catch (error) {
     if (typeof error.text !== "string") throw error;
     const unavailable = error.text.match(/unavailable:([\w,:-]+)/);
-    const message = error.text.match(/"message":"(closed|paused|bad_time|bad_phone|cake_preorder_required|cake_preorder_too_soon|insufficient_stock|delivery_preorder_only|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/);
+    const message = error.text.match(/"message":"(closed|paused|bad_time|bad_phone|cake_preorder_required|cake_preorder_too_soon|insufficient_stock|delivery_preorder_only|delivery_paused|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/);
     error.code = unavailable ? "unavailable" : message?.[1] || String(error.status);
     if (unavailable) error.ids = unavailable[1].split(",");
     throw error;
@@ -250,7 +254,10 @@ const sessionManager = createSessionManager(S, {
   onReplace() {
     avatar?.reset();
     S.role = null;
+    S.guestMode = S.roleChecked = false;
     S.history = [];
+    S.showHistory = S.olderBusy = S.olderEnd = false;
+    S.olderOrders = [];
     S.checkout.busy = false;
     S.checkout.sbpEarlyAccess = S.checkout.prepayRequired = false;
     setRef(null);
@@ -264,7 +271,7 @@ const avatar = window.createAvatarEditor?.({
   render: () => { if (S.tab === "account") render(); }
 });
 
-async function checkStaffRole(redirect = false) {
+async function checkStaffRole() {
   const generation = sessionManager.generation;
   try {
     const access = await token();
@@ -272,8 +279,8 @@ async function checkStaffRole(redirect = false) {
     const rows = await boundedRequest(signal => api("/rest/v1/staff?select=role", { token: access, signal }));
     if (generation !== sessionManager.generation) return;
     S.role = isStaffRole(rows[0]?.role) ? rows[0].role : null;
-    if (S.role && redirect) { store.set("adminTab", null); location.href = "admin.html"; return; }
-    if (S.tab === "account") render();
+    S.roleChecked = true;
+    if (S.role || S.tab === "account") render();
   } catch {}
 }
 
@@ -493,7 +500,7 @@ const selectedIngredients = (v, selection) => {
   const ids = omissionIds(selection);
   return eligibleIngredients(v).filter(ingredient => ids.includes(ingredient.id));
 };
-const isDeliveryCheckout = (checkout = S.checkout) => checkout.fulfillment === "delivery";
+const isDeliveryCheckout = (checkout = S.checkout) => OFFER_DELIVERY && checkout.fulfillment === "delivery";
 const usesQrPayment = c => isDeliveryCheckout(c) || c.prepayRequired || (SHOW_OPTIONAL_SBP && c.sbpEarlyAccess);
 // Built once per menu: every price asks for it (promotions, add-ons).
 let categoryOf = { menu: null, map: {} };
@@ -906,6 +913,27 @@ function refreshMyOrders() {
   orderHistoryFlight = { generation, promise };
   return promise;
 }
+async function loadOlderOrders() {
+  if (!guestPhone() || S.olderBusy || S.olderEnd) return;
+  const generation = sessionManager.generation;
+  const last = S.olderOrders.at(-1) || S.history.at(-1);
+  if (!last) return;
+  S.olderBusy = true;
+  render();
+  try {
+    const tk = await token();
+    if (!tk || generation !== sessionManager.generation) return;
+    const rows = await boundedRequest(signal => api(`/rest/v1/orders?select=*&user_id=eq.${encodeURIComponent(S.session.id)}&created_at=lt.${encodeURIComponent(last.created_at)}&order=created_at.desc&limit=30`,
+      { token: tk, signal }));
+    if (generation !== sessionManager.generation) return;
+    S.olderOrders.push(...rows);
+    S.olderEnd = rows.length < 30;
+  } catch {
+    if (generation === sessionManager.generation) toast(t("Не удалось загрузить заказы", "Could not load orders", "未能加载订单"));
+  } finally {
+    if (generation === sessionManager.generation) { S.olderBusy = false; render(); }
+  }
+}
 async function refreshMyOrder() {
   if (!S.myRef) await refreshMyOrders();
   const ref = S.myRef, generation = sessionManager.generation;
@@ -940,6 +968,31 @@ const waitingForStaff = (o) => o.pilot_checkout && o.status === "new";
 const isEarlySbp = (o) => o?.pilot_checkout && o.payment === "sbp";
 const canPayEarly = (o) => isEarlySbp(o) && o.status === "unpaid" && o.total > 0 && isCurrent(o);
 const canCancel = (o) => o.status === "unpaid" || (waitingForStaff(o) && !isEarlySbp(o));
+// Kitchen, bar and dessert preparation run in parallel. Only a status update can mark the order ready.
+function preparationSeconds(items) {
+  let kitchen = 0, drinks = 0, desserts = 0;
+  for (const line of items) {
+    const section = itemSections.get(findItem(line.item_id));
+    if (section === "desserts" || line.unit === "cut") desserts += line.quantity;
+    else if (section === "bar" || (!section && line.unit === "ml")) drinks += line.quantity;
+    else kitchen = Math.max(kitchen, ["soups", "pasta", "mains"].includes(itemCategory(line.item_id)) ? 900 : 480);
+  }
+  return Math.max(kitchen, drinks * 60, desserts === 1 ? 30 : desserts * 15);
+}
+function orderEstimate(o) {
+  if (!o || !["new", "accepted"].includes(o.status) || awaitsPrepay(o)) return "";
+  const start = Date.parse(o.created_at);
+  const end = o.pickup_at ? Date.parse(o.pickup_at) : start + preparationSeconds(o.items) * 1000;
+  if (!(end > start)) return "";
+  const now = Date.now(), left = Math.ceil((end - now) / 1000);
+  const progress = Math.min(95, Math.max(0, Math.floor(100 * (now - start) / (end - start))));
+  const duration = left >= 60 ? Math.ceil(left / 60) + t(" мин", " min", " 分钟") : left + t(" сек", " sec", " 秒");
+  const text = left > 0 ? t("Ориентировочно ещё ", "Estimated time left · ", "预计还需 ") + duration
+    : t("Завершаем приготовление", "Finishing up", "正在完成制作");
+  return `<strong>${text}</strong>
+    <progress value="${progress}" max="100" aria-label="${t("Примерный ход приготовления", "Estimated preparation progress", "预计制作进度")}"></progress>
+    <span>${t("Готовность подтвердит бариста", "The barista will confirm when it’s ready", "咖啡师将确认订单已备好")}</span>`;
+}
 function statusText(o) {
   if (o.delivery_address && o.status === "ready") return t("Заказ готов к доставке", "Ready for delivery");
   if (o.delivery_address && o.status === "done") return t("Заказ передан курьеру", "Handed to the courier");
@@ -1053,18 +1106,39 @@ window.addEventListener("popstate", event => {
 });
 
 const ICONS = {
+  favorites: '<path d="M12 21 3.7 12.9C-1.9 7.2 5.7-.9 12 5.3 18.3-.9 25.9 7.2 20.3 12.9Z"/>',
   menu: '<path d="M8.1 13.34l2.83-2.83L3.91 3.5a4 4 0 000 5.66l4.19 4.18zm6.78-1.81c1.53.71 3.68.21 5.27-1.38 1.91-1.91 2.28-4.65.81-6.12-1.46-1.46-4.2-1.1-6.12.81-1.59 1.59-2.09 3.74-1.38 5.27L3.7 19.87l1.41 1.41L12 14.41l6.88 6.88 1.41-1.41L13.41 13l1.47-1.47z"/>',
   order: '<path d="M18 6h-2c0-2.21-1.79-4-4-4S8 3.79 8 6H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6-2c1.1 0 2 .9 2 2h-4c0-1.1.9-2 2-2zm6 16H6V8h2v2c0 .55.45 1 1 1s1-.45 1-1V8h4v2c0 .55.45 1 1 1s1-.45 1-1V8h2v12z"/>',
   account: '<path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>',
 };
-function tabs() {
+function menuShortcuts() {
   const n = cartCount();
-  const b = (id, label) => {
-    const count = id === "order" && n;
-    const accessibleLabel = count ? ` aria-label="${label}. ${t("В корзине", "In cart")} ${cartUnits(count)}"` : "";
-    return `<button class="${S.tab === id ? "on" : ""}" data-tab="${id}"${accessibleLabel}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[id]}</svg>${label}${count ? `<span class="count" aria-hidden="true">${count}</span>` : ""}</button>`;
-  };
-  return `<nav class="tabs">${b("menu", t("Меню", "Menu"))}${b("order", t("Заказ", "Order"))}${b("account", t("Аккаунт", "Account"))}</nav>`;
+  const bag = t("Заказ", "Order", "订单");
+  const shortcut = (id, label, badge = "") =>
+    `<button class="shortcut" data-tab="${id}" aria-label="${esc(label)}" title="${esc(label)}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[id]}</svg>${badge}</button>`;
+  return `<div class="shortcuts">${S.tab === "favorites" ? "" : shortcut("favorites", favoritesTitle())}
+    ${shortcut("order", n ? bag + " · " + cartUnits(n) : bag,
+      n ? `<span class="count" aria-hidden="true">${n}</span>` : "")}</div>`;
+}
+function orderShortcut() {
+  if (S.tab === "order" || S.item) return "";
+  const n = cartCount();
+  const o = S.myOrder;
+  const active = o && (deliveryDue(o) || (!FINISHED.includes(o.status) && isCurrent(o)));
+  if (!n && !active) return "";
+  const total = n && S.menu ? cartTotal() : null;
+  const title = n ? (total == null ? t("К заказу", "View cart", "查看订单") : price(total))
+    : deliveryDue(o) || o.status === "unpaid" || awaitsPrepay(o) ? t("К оплате", "Pay", "付款")
+    : o.status === "ready" ? t("Готов", "Ready", "已完成")
+    : o.status === "waiting" ? t("Уточнить", "Review", "待确认")
+    : scheduled(o) ? t("Предзаказ", "Preorder", "预订")
+    : t("Готовится", "Preparing", "制作中");
+  const label = n ? cartUnits(n) : "№" + o.number;
+  return `<button class="order-shortcut" data-tab="order" aria-label="${t("Заказ", "Order", "订单")} · ${esc(label)} · ${esc(title)}"><span>${esc(label)}</span><b>${esc(title)}</b></button>`;
+}
+function tabs() {
+  const b = (id, label) => `<button class="${S.tab === id ? "on" : ""}" data-tab="${id}"${S.tab === id ? ' aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[id]}</svg>${label}</button>`;
+  return `<nav class="tabs">${b("menu", t("Меню", "Menu"))}${orderShortcut()}${b("account", t("Профиль", "Profile", "个人资料"))}</nav>`;
 }
 function dishPhoto(cls, paths, size, alt = "", id = "") {
   return `<div class="${cls} photo-frame"${id ? ` id="${id}"` : ""}>${photoImage(paths, size, alt)}<span aria-hidden="true">DAD</span></div>`;
@@ -1161,13 +1235,33 @@ function itemRow(item) {
   const meta = v.unit === "pc" ? (source?.nutritionWeightGrams ? portionLabel(v, source) : "") : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
   const short = shortItemDescription(item);
   const fresh = S.freshItems.includes(item);
-  return `<button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, true)}
+  return `<div class="dish-row"><button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, true)}
     <div class="row-content"><div class="info">${fresh ? `<span class="badge">${newLabel()}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
       ${short ? `<span class="meta word-label">${productText(short)}</span>` : ""}${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}${ok ? `<span class="kbju">${facts}</span>` : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
-    ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${priceLabel(p, from)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>`;
+    ${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${priceLabel(p, from)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}</div></button>${favoriteToggle(item)}</div>`;
 }
 function topBar(right = "") {
+  if (!right && ["menu", "favorites", "account"].includes(S.tab)) right = menuShortcuts();
   return `<div class="top"><button class="lang left" data-act="lang">${S.lang.toUpperCase()}</button><div class="brand"><div class="logo">DAD</div><small>dreams and dreamers</small></div><div class="right">${right}</div></div>`;
+}
+
+const favoritesTitle = () => t("Избранное", "Favorites", "收藏");
+const favoriteItems = () => [...S.favorites].reverse().map(findItem).filter(Boolean);
+const goToMenu = () => `<button class="btn line" data-tab="menu">${t("Перейти в меню", "Browse menu", "浏览菜单")}</button>`;
+function favoriteToggle(item) {
+  const saved = S.favorites.has(item.id);
+  const label = saved ? t("Убрать из избранного", "Remove from favorites", "取消收藏") : t("Добавить в избранное", "Add to favorites", "添加到收藏");
+  return `<button class="favorite-toggle" data-favorite="${esc(item.id)}" aria-label="${label} · ${esc(L(item.name))}" aria-pressed="${saved}" title="${label}">
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="${saved ? "currentColor" : "none"}">${ICONS.favorites}</svg>
+  </button>`;
+}
+function renderFavorites() {
+  const items = favoriteItems();
+  return `<div class="page wide">${topBar()}<h1 class="favorites-title">${favoritesTitle()}</h1>
+    ${items.length ? `<div class="items">${items.map(itemRow).join("")}</div>` : `<div class="empty stack">
+      <b>${t("Здесь пока пусто", "No favorites yet", "还没有收藏")}</b>
+      <p>${t("Нажмите на сердечко в карточке блюда или напитка.", "Tap the heart on a dish or drink to save it.", "点按餐品或饮料上的爱心即可收藏。")}</p>
+      ${goToMenu()}</div>`}</div>`;
 }
 
 function renderMenu() {
@@ -1390,6 +1484,7 @@ function renderItem() {
   const flavorPhoto = st.flavor && item.id + ":" + st.flavor;
   const photoSources = [flavorPhoto && S.photos[flavorPhoto], S.photos[item.id]];
   return `<div class="sheet${inCart ? " has-cart-summary" : ""}" id="sheet"><button class="close" data-act="close" aria-label="${t("Назад", "Back")}">←</button>
+    ${favoriteToggle(item)}
     ${dishPhoto("item-photo hero", photoSources, "full", L(item.name), "item-photo")}
     <div class="body stack">
       <div><h3 class="item-copy item-title">${productText(L(item.name).replace(/(^|\s)([авиксоу]) +(?=[\p{L}\p{N}])/giu, "$1$2\u00A0"))}</h3>${S.lang === "ru" ? `<div class="muted item-copy item-subtitle">${productText(item.name.en)}</div>` : ""}
@@ -1467,7 +1562,7 @@ function accountForm() {
 }
 
 function renderAccount() {
-  const header = `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account")}</h1>
+  const header = `<div class="page">${topBar()}<h1>${t("Профиль", "Profile", "个人资料")}</h1>
     <section class="theme-settings">
       <h2 class="label">${t("Настройки", "Settings", "设置")}</h2>
       <button type="button" class="theme-toggle" id="theme-switch" role="switch" aria-checked="${document.documentElement.dataset.theme === "dark"}">
@@ -1477,29 +1572,34 @@ function renderAccount() {
       </button>
     </section>`;
   const phone = guestPhone();
-  // A staff login (root…) signed in here: the way to the admin screens.
-  if (S.session && (S.role || !phone)) return `${header}
-    <div class="stack" style="margin-top:16px"><div style="font-weight:600">${S.role ? t("Вы вошли как сотрудник", "Signed in as staff")
-      : t("Вы вошли", "Signed in")}: ${esc(S.session.email?.replace("@dad.cafe", "") || S.session.name)}</div>
-      ${S.role ? `<a class="btn" href="admin.html">${t("Открыть админку", "Open the admin")}</a>`
-        : `<button class="btn line" data-act="staff-check">${t("Проверить доступ сотрудника", "Check staff access")}</button>`}
+  const recentIds = new Set(S.history.map(o => o.id));
+  const orders = S.showHistory ? [...S.history, ...S.olderOrders.filter(o => !recentIds.has(o.id))] : S.history.slice(0, 3);
+  const mode = S.role ? `<button class="btn line" data-act="switch-mode">${t("Сменить режим", "Switch mode", "切换模式")}</button>` : "";
+  if (S.session && !phone) return `${header}
+    <div class="stack" style="margin-top:16px"><div style="font-weight:600">${t("Вы вошли", "Signed in")}: ${esc(S.session.name || S.session.email?.split("@")[0])}</div>
+      ${mode}
       ${privacyLink()}<button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button></div></div>`;
   if (!phone) return `${header}<div style="margin-top:16px">${accountForm()}</div>${renderDessertPush()}</div>`;
   return `${header}
     ${avatar?.row() || ""}
     <div class="table" style="margin-top:16px"><div><span>${t("Телефон", "Phone")}</span><b>${esc(phoneText(phone))}</b></div>
       <div><span>${t("Имя", "Name")}</span><b>${esc(S.session.name)}</b></div></div>
+    ${mode}
     ${privacyLink()}<button class="link warn" data-act="signout">${t("Выйти", "Sign out")}</button>
     ${renderDessertPush()}
     <div class="heading"><h2>${t("Мои заказы", "My orders")}</h2></div>
-    ${S.history.length ? S.history.map(o => {
+    ${orders.length ? orders.map(o => {
       const when = local(new Date(o.pickup_at || o.created_at));
       const bad = FINISHED.includes(o.status) && o.status !== "done";
       return `<div class="row"><div class="info"><span class="name">№${o.number} · ${dayName(when)}, ${hhmm(when)}</span>
         <span class="meta">${esc(o.items.map(l => l.quantity + "× " + l.title).join(", "))}</span>
         <span class="small ${bad ? "warn" : ""}" style="font-weight:600">${statusText(o)}</span></div>
         ${o.total != null ? `<span class="price">${price(o.total)}</span>` : ""}</div>`;
-    }).join("") : `<p class="note">${t("Здесь появятся ваши заказы со всех устройств", "Your orders from every device show up here")}</p>`}
+    }).join("") : `<p class="note">${t("Здесь появятся ваши заказы со всех устройств", "Your orders from every device show up here")}</p>${goToMenu()}`}
+    ${S.history.length > 3 ? `<div class="stack" style="margin-top:12px">
+      ${S.showHistory && S.history.length >= 30 && !S.olderEnd ? `<button class="btn line" data-act="older-orders" ${S.olderBusy ? "disabled" : ""}>${t("Показать ещё", "Load more", "加载更多")}</button>` : ""}
+      <button class="btn line" data-act="toggle-history">${S.showHistory ? t("Свернуть", "Show less", "收起") : t("Посмотреть все", "View all", "查看全部")}</button>
+    </div>` : ""}
   </div>`;
 }
 
@@ -1616,7 +1716,8 @@ function openOrders() {
 function renderFulfillment() {
   const c = S.checkout;
   const fulfillment = [
-    ["dinein", t("В зале", "Dine in")], ["pickup", t("Самовывоз", "Pickup")], ["delivery", t("Доставка", "Delivery")],
+    ["dinein", t("В зале", "Dine in")], ["pickup", t("Самовывоз", "Pickup")],
+    ...(OFFER_DELIVERY ? [["delivery", t("Доставка", "Delivery")]] : []),
   ];
   return `<div style="margin:12px 0"><div class="label">${t("Как получить заказ", "How to get your order")}</div>
     <div class="wrap" role="group" aria-label="${t("Получение заказа", "Fulfillment method")}">${fulfillment.map(([mode, label]) =>
@@ -1631,14 +1732,16 @@ function renderCart() {
     return `<div class="page">${topBar()}
       ${open.length > 1 ? `<div class="wrap" style="margin-top:8px">${open.map(o => `<button class="chip ${o.id === S.myOrder?.id ? "on" : ""}" data-open="${o.id}">№${o.number}</button>`).join("")}</div>` : ""}
       ${renderStatus()}
-      ${!S.myOrder ? "" : `<div class="stack" style="margin-top:20px">${S.cart.length ? `<button class="btn" data-act="tocart">${t("Вернуться к корзине", "Back to the cart")}</button>`
+      ${!S.myOrder || FINISHED.includes(S.myOrder.status) ? "" : `<div class="stack" style="margin-top:20px">${S.cart.length ? `<button class="btn" data-act="tocart">${t("Вернуться к корзине", "Back to the cart")}</button>`
         : `<button class="btn line" data-tab="menu">${t("Дозаказать", "Order more")}</button>`}</div>`}</div>`;
   }
   const cards = openOrders().map(o => `<button class="ordercard" data-open="${o.id}"><span><b>${t("Заказ", "Order")} №${o.number}</b>
     <small class="${o.status === "unpaid" || deliveryDue(o) ? "warn" : "muted"}">${[o.status === "unpaid" ? t("Ждёт оплаты", "Awaiting payment") : scheduled(o) ? t("Предзаказ принят", "Pre-order accepted") : statusText(o),
       o.pickup_at ? pickupText(o.pickup_at) : null].filter(Boolean).join(" · ")}</small></span><span>›</span></button>`).join("");
   if (!S.cart.length) return `<div class="page">${topBar()}<h1>${t("Мой заказ", "My order")}</h1>
-    <div class="empty"><div class="logo big">DAD</div><b>${t("Заказ пуст", "Your order is empty")}</b><p>${t("Добавьте позиции из меню", "Add something from the menu")}</p></div></div>`;
+    <div class="empty stack"><b>${t("Заказ пуст", "Your order is empty", "订单为空")}</b>
+      ${goToMenu()}
+      ${favoriteItems().length ? `<button class="btn" data-tab="favorites">${t("Выбрать из избранного", "Choose from favorites", "从收藏中选择")}</button>` : ""}</div></div>`;
   const total = cartTotal();
   const over = overStock();
   const lines = S.cart.map((l, i) => {
@@ -1790,6 +1893,7 @@ function renderStatus() {
   const title = awaitsPrepay(o) ? t("Оплатите заказ — готовить начнём после оплаты", "Please pay — we start cooking once it is paid")
     : scheduled(o) ? t("Предзаказ принят", "Pre-order accepted") : statusText(o);
   const alarming = ["waiting", "rejected", "cancelled", "no_show"].includes(o.status) || awaitsPrepay(o);
+  const estimate = orderEstimate(o);
   const reached = o.status === "unpaid" ? null : scheduled(o) || awaitsPrepay(o) ? 0 : { new: 0, waiting: 0, accepted: 1, ready: 2, done: 2 }[o.status];
   const steps = reached == null ? "" : `<div class="steps">${[t("Отправлен", "Sent"), t("Готовится", "Preparing"), t("Готов", "Ready")].map((s, i) => `<div class="${i <= reached ? "on" : ""}"><i></i>${s}</div>`).join("")}</div>`;
   let actions = "";
@@ -1808,16 +1912,17 @@ function renderStatus() {
       : o.paid_claimed ? `<div class="center" style="font-weight:700">${t("Вы отметили оплату. Бариста проверит поступление.", "You marked the order as paid. The barista will check the payment.")}</div>`
       : o.status !== "new" ? `<button class="btn" data-act="pay">${t("Оплатить по QR", "Pay by QR")}</button><button class="btn line" data-act="paid">${t("Я оплатил", "I have paid")}</button>` : "";
     if (canCancel(o)) actions += `<button class="btn line" data-act="cancel">${t("Отменить заказ", "Cancel order")}</button>`;
-  } else actions = `<button class="btn" data-act="neworder">${t("Новый заказ", "New order")}</button>`;
+  } else actions = `<button class="btn line" data-act="close-order">${t("Закрыть", "Close", "关闭")}</button>`;
   return `<div class="stack order-status"><div class="order-status-header">
     <div class="label muted">${t("Заказ", "Order")}</div>
     <div class="num">№${o.number}</div>
-    <div class="order-status-title ${alarming ? "warn" : ""}">${title}</div>
+    <div class="order-status-title ${alarming ? "warn" : ""}" role="status">${title}</div>
     ${o.pilot_checkout && !o.delivery_address && typeof o.takeaway === "boolean"
       ? `<div class="order-status-time">${o.takeaway ? t("Самовывоз", "Pickup") : t("В зале", "Dine in")}</div>` : ""}
     ${o.pickup_at ? `<div class="order-status-time">${t("Ко времени", "Ready by")} · ${pickupText(o.pickup_at)}</div>` : ""}
     </div>
     ${steps}
+    ${estimate ? `<div id="order-estimate">${estimate}</div>` : ""}
     ${o.status === "waiting" ? "" : `<div class="order-items">${o.items.map(l => `<div class="order-item">
       <span class="order-item-name word-label"><span class="whole-word">${l.quantity} ×</span> ${productText(l.title)}${l.unit === "cut" ? " · " + esc(cutText(l.amount)) : l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}${l.flavor ? " · " + productText(l.flavor) : ""}${l.addons?.length ? " + " + productText(l.addons.map(a => S.lang === "zh" ? addonName(a) : a.name.toLowerCase()).join(addonSeparator())) : ""}
         ${orderItemNotes(l)}</span>
@@ -1882,6 +1987,14 @@ function renderPay() {
 }
 
 function render() {
+  if (S.role && !S.guestMode) {
+    syncPageScroll(false, 0);
+    if (!$app.querySelector(".mode-choice")) {
+      $app.innerHTML = window.DADWeb.modeChoice(S.session, S.role, false);
+      window.scrollTo(0, 0);
+    }
+    return;
+  }
   if (S.pay === true && isEarlySbp(S.myOrder) && !canPayEarly(S.myOrder)) S.pay = null;
   if (typeof S.pay === "number" && (!deliveryDue(S.myOrder) || S.myOrder.delivery_fee !== S.pay)) S.pay = null;
   const keepScroll = window.scrollY;
@@ -1890,7 +2003,7 @@ function render() {
   const newsScroll = document.getElementById("news-rail")?.scrollLeft;
   const categoryScroll = document.querySelector(".page > .chips")?.scrollLeft;
   const focus = document.activeElement?.id, caret = document.activeElement?.selectionStart;
-  let html = S.tab === "order" ? renderCart() : S.tab === "account" ? renderAccount() : renderMenu();
+  let html = S.tab === "order" ? renderCart() : S.tab === "account" ? renderAccount() : S.tab === "favorites" ? renderFavorites() : renderMenu();
   html += tabs() + (S.item ? renderItem() : "") + (S.item && S.extras ? renderExtras() : "") + (S.promoPostId ? renderPromoPost(S.promoPostId) : "");
   if (window.morphdom) {
     // Only what changed is touched: the field being typed in keeps its keyboard (digits stay digits on iPhone),
@@ -1947,6 +2060,7 @@ const errorText = (e) => ({
   cake_preorder_required: t("Выберите дату и время предзаказа.", "Choose a pre-order date and time."),
   cake_preorder_too_soon: t("Выберите время не раньше чем через 2 дня.", "Choose a time at least 2 days from now."),
   insufficient_stock: t("Такое количество недоступно. Уменьшите количество и попробуйте снова.", "That quantity is unavailable. Reduce it and try again."),
+  delivery_paused: t("Доставка временно недоступна. Выберите самовывоз или заказ в зале.", "Delivery is paused. Choose pickup or dine in.", "配送暂时不可用。请选择自取或堂食。"),
   delivery_preorder_only: t("Выберите время для предзаказа с доставкой.", "Choose a time for your delivery pre-order."),
   omission_unavailable: t("Состав блюда изменился. Обновите меню и проверьте позицию в заказе.", "The recipe has changed. Refresh the menu and check the item in your order."),
   diameter_unavailable: t("Этот размер торта больше недоступен. Обновите меню и проверьте корзину.", "This cake size is no longer available. Refresh the menu and check your cart."),
@@ -2178,18 +2292,25 @@ document.addEventListener("click", async (e) => {
       window.history.replaceState({ ...window.history.state, dadItem: null }, "");
     }
     if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
+    if (d.tab !== "account") S.showHistory = false;
     if (d.tab === "order") { S.viewing = false; S.pay = null; }
     S.tab = d.tab; S.item = null; S.extras = null; S.promoPostId = null; render(); window.scrollTo(0, 0);
     if (d.tab === "account") {
       void avatar?.load();
       if (!S.dessertPush.registration) void prepareDessertPush();
-      if (S.session && !S.role && !guestPhone()) void checkStaffRole();
+      if (S.session && !S.roleChecked) void checkStaffRole();
       void refreshMyOrders().then(() => { if (S.tab === "account") render(); });
     }
     return;
   }
   if (d.promoPost && S.promoPosts.some(post => post.id === d.promoPost)) {
     S.promoPostId = d.promoPost; render(); document.getElementById("promo-post-title")?.focus({ preventScroll: true }); return;
+  }
+  if (d.favorite && findItem(d.favorite)) {
+    if (!S.favorites.delete(d.favorite)) S.favorites.add(d.favorite);
+    store.set("favorites", [...S.favorites]);
+    render();
+    return;
   }
   if (d.item) { openItemDetail(d.item, b); return; }
   if (d.section) { releaseCategory(); S.section = d.section; render(); return; }
@@ -2264,7 +2385,10 @@ document.addEventListener("click", async (e) => {
   }
   if (d.choice) { const [i, id] = d.choice.split("|"); S.choice[i] = id || null; render(); return; }
   switch (d.act) {
-    case "staff-check": void checkStaffRole(true); break;
+    case "toggle-history": S.showHistory = !S.showHistory; render(); break;
+    case "older-orders": return loadOlderOrders();
+    case "guest": S.guestMode = true; render(); break;
+    case "switch-mode": S.guestMode = false; render(); break;
     case "dessert-push": return toggleDessertPush();
     case "lang": S.lang = LANGUAGES[(LANGUAGES.indexOf(S.lang) + 1) % LANGUAGES.length]; store.set("lang", S.lang); render(); break;
     case "close-promo-post": closePromoPost(); break;
@@ -2319,6 +2443,7 @@ document.addEventListener("click", async (e) => {
     case "empty": S.cart = []; c.sbpEarlyAccess = c.prepayRequired = false; store.set("cart", S.cart); render(); break;
     case "dinein-mode": case "pickup-mode": case "delivery-mode": {
       const fulfillment = d.act.replace("-mode", "");
+      if (!OFFER_DELIVERY && fulfillment === "delivery") break;
       if (!c.busy && c.fulfillment !== fulfillment) Object.assign(c, { fulfillment, day: 0, slot: null, error: null });
       closeStreetPicker();
       render(); break;
@@ -2374,7 +2499,7 @@ document.addEventListener("click", async (e) => {
         if (S.tab === "account") void avatar?.load();
         if (!c.name) { c.name = S.session.name; store.set("name", c.name); }
         render();
-        if (mode === "signin") void checkStaffRole(true);
+        void checkStaffRole();
         void refreshMyOrders().then(() => { if (S.tab === "account" || S.tab === "order") render(); });
         return;
       } catch (err) {
@@ -2463,7 +2588,18 @@ document.addEventListener("click", async (e) => {
       catch (err) { if (err.code === "unavailable") { err.ids.forEach(id => S.stop.add(id)); S.choice = {}; toast(t("Эта замена тоже закончилась", "That one ran out too")); } }
       render(); break;
     }
-    case "neworder": setRef(null); render(); break;
+    case "close-order": {
+      const closed = S.myOrder;
+      if (!closed || !FINISHED.includes(closed.status)) break;
+      S.history = [closed, ...S.history.filter(o => o.id !== closed.id)].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      const next = openOrders().find(o => o.id !== closed.id);
+      setRef(next ? { id: next.id, token: next.token } : null);
+      if (next) S.myOrder = next;
+      S.viewing = false;
+      render();
+      window.scrollTo(0, 0);
+      break;
+    }
     case "tocart": S.viewing = false; render(); break;
     case "pay":
       if (!isEarlySbp(S.myOrder) || canPayEarly(S.myOrder)) S.pay = true;
@@ -2488,6 +2624,12 @@ document.addEventListener("click", async (e) => {
   });
   render();
   window.addEventListener("storage", event => {
+    if (event.key === "favorites") {
+      const saved = store.get("favorites", []);
+      S.favorites = new Set(Array.isArray(saved) ? saved : []);
+      if (["menu", "favorites", "order"].includes(S.tab) || S.item) render();
+      return;
+    }
     if (event.key !== "session") return;
     let session;
     try { session = JSON.parse(event.newValue); } catch { return; }
@@ -2496,10 +2638,10 @@ document.addEventListener("click", async (e) => {
     if (rotated) return;
     if (S.tab === "account") void avatar?.load();
     render();
-    if (S.session && !guestPhone()) void checkStaffRole();
+    if (S.session) void checkStaffRole();
     void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
   });
-  fetch("delivery-streets.json").then(r => r.ok ? r.json() : []).then(rows => {
+  if (OFFER_DELIVERY) fetch("delivery-streets.json").then(r => r.ok ? r.json() : []).then(rows => {
     if (!Array.isArray(rows)) return;
     S.streets = [...new Set(rows.filter(name => typeof name === "string" && name.trim()).map(name => name.trim()))]
       .map(name => ({ name, search: streetSearchKey(name) }));
@@ -2508,7 +2650,7 @@ document.addEventListener("click", async (e) => {
   // Neither the public catalog nor the personal order history holds up photos or the sign-in screen.
   void photoIndex.refresh();
   const server = loadServer();
-  if (S.session && !guestPhone()) void checkStaffRole();
+  if (S.session) void checkStaffRole();
   void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });
   void loadPromoPosts().then(ok => { if (!ok) setTimeout(loadPromoPosts, 3000); });
   let linkedOpened = false;
@@ -2517,7 +2659,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json?v=2.0.24").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.25").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();
@@ -2529,6 +2671,10 @@ document.addEventListener("click", async (e) => {
     render();
   });
   // Keep the order status, stop-list and prices fresh while the page is open.
+  setInterval(() => {
+    const node = document.getElementById("order-estimate");
+    if (!document.hidden && node) node.innerHTML = orderEstimate(S.myOrder);
+  }, 1000);
   // With an order on the way: every 5 s; otherwise the history once a minute. The page is drawn again only when
   // something changed, not on every poll.
   let rounds = 0;
@@ -2560,6 +2706,7 @@ document.addEventListener("click", async (e) => {
     if (S.bundled) render();
   });
   window.addEventListener("online", () => {
+    if (S.session && !S.roleChecked) void checkStaffRole();
     void loadPromoPosts();
     void photoIndex.refresh();
     void refreshMyOrder().then(() => { if (S.tab !== "menu") render(); });

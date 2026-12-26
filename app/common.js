@@ -35,6 +35,26 @@
   const productText = (value) => String(value ?? "").split(compoundWord)
     .map((part, i) => i % 2 ? `<span class="whole-word">${esc(part)}</span>` : esc(part)).join("");
 
+  const staffTitle = role => ({ admin: "Владелец", manager: "Управляющий", staff: "Бариста", pastry: "Кондитер" })[role];
+  const staffIdentity = (session, role) =>
+    `${esc(session.name || session.email?.split("@")[0])} · ${staffTitle(role)}`;
+  // Cross-page choices are consumed once. Opening the app again always prompts staff.
+  function consumeMode(mode) {
+    if (location.hash !== "#" + mode) return false;
+    history.replaceState(history.state, "", location.pathname + location.search);
+    return true;
+  }
+  function modeChoice(session, role, inAdmin) {
+    return `<main class="mode-choice" lang="ru">
+      <div class="logo">DAD</div>
+      <h1>Выберите режим</h1>
+      <p>${staffIdentity(session, role)}</p>
+      ${inAdmin ? '<button class="btn" data-act="employee">Сотрудник</button>' : '<a class="btn" href="admin.html#employee">Сотрудник</a>'}
+      ${inAdmin ? '<a class="btn line" href="./#guest">Гость</a>' : '<button class="btn line" data-act="guest">Гость</button>'}
+      <button class="link" data-act="signout">Выйти из аккаунта</button>
+    </main>`;
+  }
+
   async function request(path, { method = "GET", body, token, prefer, raw, type, extra, signal } = {}) {
     const headers = { apikey: SUPABASE_KEY, Authorization: "Bearer " + (token || SUPABASE_KEY), ...extra };
     if (body !== undefined) headers["Content-Type"] = type || "application/json";
@@ -330,5 +350,6 @@
     createPhotoIndex, photoImage, syncPhotos,
     GUEST_DOMAIN, PHOTO_BUCKET, store, esc, productText, request, boundedRequest, parseSession, authUnavailable,
     createSessionManager, ownerPhotoUrl, isStaffRole: (role) => STAFF_ROLES.has(role),
+    staffTitle, staffIdentity, modeChoice, consumeMode,
   });
 })();

@@ -6,8 +6,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' https://dmuhzirtkdbklperdzrz.supabase.co https://api.mymemory.translated.net; img-src 'self' blob: data: https://dmuhzirtkdbklperdzrz.supabase.co">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#FAF7F1">
-<link rel="stylesheet" href="./theme.css?v=2.0.24">
-<script src="./theme.js?v=2.0.24"></script>
+<link rel="stylesheet" href="./theme.css?v=2.0.25">
+<script src="./theme.js?v=2.0.25"></script>
 <title>DAD Админка</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="icon-180.png">
@@ -54,6 +54,16 @@
   .word-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; word-break: normal; hyphens: none; }
   .whole-word { white-space: nowrap; }
   .table-scroll { overflow-x: auto; max-width: 100%; }
+  .stock-controls { flex-wrap: wrap; gap: 8px; }
+  .stock-controls b { flex: 1 1 106px; }
+  .stock-controls button { min-height: 38px; }
+  @media (max-width: 980px) {
+    .stock-table thead, .stock-table td:empty { display: none; }
+    .stock-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; border-bottom: 1px solid var(--hair); }
+    .stock-table td { border-bottom: 0; padding: 8px 4px; overflow-wrap: anywhere; }
+    .stock-table td:last-child { grid-column: 1 / -1; }
+    .stock-table .whole-word { white-space: normal; }
+  }
   .menu-tools { flex-wrap: wrap; }
   .folders { max-width: 960px; overflow-wrap: anywhere; scroll-margin-top: 20px; }
   .folder-head, .folder-copy, .folder-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
@@ -170,6 +180,18 @@
   .error { color: var(--warn); font-weight: 600; margin-top: 8px; }
   .note { font-size: 12px; color: var(--muted); margin-top: 6px; }
   .login { max-width: 380px; margin: 12vh auto; padding: 0 16px; }
+  .shift-entry { width: min(100%, 560px); margin: 4vh auto; }
+  .shift { max-width: 560px; overflow-wrap: anywhere; margin-bottom: 20px; }
+  .shift-actions { display: grid; gap: 12px; margin-bottom: 16px; background: var(--surface); }
+  .shift-actions strong { font-size: 20px; }
+  .shift-actions p, .shift-actions .error { margin: 0; }
+  .shift .btn { min-height: 46px; width: 100%; }
+  .shift .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 20px 0 8px; }
+  .shift .tile b { font-size: clamp(16px, 4vw, 24px); }
+  .shift .small, .shift .sub, .who { color: var(--secondary); }
+  .shift h2 { margin-top: 20px; }
+  nav { overflow-y: auto; }
+  nav .who { overflow-wrap: anywhere; }
   .switch { position: relative; width: 40px; height: 22px; border-radius: 11px; background: var(--rule); flex: none; }
   .switch.on { background: var(--blue); }
   .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); transition: left .15s; }
@@ -186,7 +208,10 @@
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--blue); color: var(--on-fill); padding: 10px 18px; border-radius: 999px; font-weight: 700; z-index: 9; }
 
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } nav { position: static; height: auto; flex-direction: row; flex-wrap: wrap; } nav .who { display: none; } main { padding: 20px 16px; } .grid3 { grid-template-columns: 1fr 1fr; } }
-  @media (max-width: 760px) { nav .who.pastry { display: block; flex-basis: 100%; } }
+  @media (max-width: 760px) {
+    nav .brand { flex-basis: 100%; margin-bottom: 4px; }
+    nav .who { display: block; flex-basis: 100%; }
+  }
   @media (max-width: 420px) {
     .panel { padding-inline: 16px; }
     .editor-heading h2 { font-size: 15px; }
@@ -224,7 +249,7 @@
   </div>
 </dialog>
 <div id="root"></div>
-<script src="./common.js?v=2.0.21"></script>
-<script src="./admin.js?v=2.0.24"></script>
+<script src="./common.js?v=2.0.25"></script>
+<script src="./admin.js?v=2.0.25"></script>
 </body>
 </html>

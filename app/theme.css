@@ -45,6 +45,13 @@
   [data-theme="dark"] .sheet { background: rgb(0 0 0 / 75%); }
 }
 
+.mode-choice { box-sizing: border-box; display: grid; align-content: center; gap: 14px; min-height: 100svh;
+  width: min(100%, 390px); margin: auto; padding: 42px 24px; text-align: center; }
+.mode-choice .logo { width: 76px; height: 76px; font-size: 24px; margin: 0 auto 10px; }
+.mode-choice h1 { font-size: 23px; font-weight: 900; margin: 0; }
+.mode-choice p { color: var(--secondary); margin: 0 0 18px; overflow-wrap: anywhere; }
+.mode-choice .btn { text-decoration: none; min-height: 52px; font-size: 17px; }
+.mode-choice .link { margin: 10px 0; font-size: 14px; }
 .theme-settings { margin: 20px 0; }
 .theme-toggle { width: 100%; padding: 12px 0; display: flex; align-items: center;
   gap: 12px; font-size: 16px; font-weight: 600; border-bottom: 1px solid var(--hair); }
