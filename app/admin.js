@@ -136,7 +136,7 @@ async function loadAll() {
   const generation = sessionManager.generation;
   const read = (path) => boundedRequest(signal => api(path, { signal }));
   void photoIndex.refresh();
-  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.25", { signal }).then(r => r.json())).then(menu => {
+  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.26", { signal }).then(r => r.json())).then(menu => {
     S.bundled = menu;
     renderCatalogWhenIdle();
   });
@@ -348,6 +348,7 @@ async function loadWorkspace() {
 function clearWorkspace() {
   closePromoPost();
   S.mode = S.team = null;
+  clearTimeout(S.shift.timer);
   S.shift = {};
   S.structure = null;
   S.folders = {};
@@ -386,6 +387,7 @@ function renderShift() {
     <div class="card shift-actions">
       <strong class="${active ? "ok" : ""}">${heading}</strong>
       ${active ? `<span>С ${shiftTime.format(new Date(data.started_at))} · ${durationText(since)}</span>` : ""}
+      ${active && data.scheduled_end ? `<span>Смена завершится автоматически · ${shiftTime.format(new Date(data.scheduled_end))}</span>` : ""}
       ${busy ? `<span role="status">${busyLabel}</span>` : ""}
       ${error ? `<div class="error" role="alert">${esc(error)}</div>` : ""}
       ${!onShift() && data ? `${REQUIRE_SHIFT_LOCATION ? "<p>Для входа в смену нужно быть в радиусе 20 м от кофейни. Разрешите точную геолокацию. Место проверим один раз, без дальнейшего отслеживания.</p>" : ""}
@@ -407,6 +409,10 @@ function renderShift() {
 
 function shiftError(error) {
   const text = error?.message || "";
+  if (text.includes("shift_device_busy")) return "На этом устройстве уже открыта смена другого сотрудника. Сначала нужно завершить её.";
+  if (text.includes("shift_other_device")) return "Вы уже открыли смену на другом устройстве. Завершите её и откройте новую здесь.";
+  if (text.includes("shift_device_required")) return "Не удалось определить устройство. Разрешите сайту сохранять данные и обновите страницу.";
+  if (text.includes("shift_closed")) return "Сегодня кофейня закрыта. Открыть смену нельзя.";
   if (REQUIRE_SHIFT_LOCATION) {
     if (text.includes("shift_too_far")) return "Вы слишком далеко от кофейни. Подойдите ближе, в радиус 20 м.";
     if (text.includes("shift_inaccurate")) return "Для входа нужна точность до 20 м. Включите точное местоположение и повторите попытку.";
@@ -429,6 +435,50 @@ async function shiftLocation() {
     p_accuracy: coords.accuracy, p_measured_at: new Date(timestamp).toISOString() };
 }
 
+// One random identifier per browser profile, independent of the signed-in account.
+async function shiftDeviceId() {
+  const key = "dadShiftDeviceId";
+  const getOrCreate = () => {
+    const saved = store.get(key, "");
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(saved)) return saved;
+    const id = crypto.randomUUID();
+    store.set(key, id);
+    if (store.get(key, null) !== id) throw new Error("shift_device_required");
+    return id;
+  };
+  try { return navigator.locks?.request ? await navigator.locks.request(key, getOrCreate) : getOrCreate(); }
+  catch { throw new Error("shift_device_required"); }
+}
+
+function leaveShift() {
+  S.mode = "verify";
+  S.tab = "shift";
+  S.stockChange = null;
+  S.pastryAct.report = S.writeoff.report = null;
+  window.scrollTo(0, 0);
+}
+function expireShift() {
+  const shift = S.shift;
+  if (!shift.deadline || Date.now() < shift.deadline) return false;
+  clearTimeout(shift.timer);
+  S.shift = {};
+  if (S.mode === "shift") leaveShift();
+  if (S.mode === "verify" || S.tab === "shift") {
+    toast("Смена завершена автоматически");
+    void updateShift();
+  }
+  return true;
+}
+function scheduleShiftEnd(shift, data) {
+  clearTimeout(shift.timer);
+  shift.deadline = null;
+  if (!data.active_id || !data.scheduled_end) return;
+  const remaining = Date.parse(data.scheduled_end) - Date.parse(data.server_now);
+  if (!(remaining > 0)) throw new Error("shift_closed");
+  shift.deadline = Date.now() + remaining;
+  shift.timer = setTimeout(() => { if (shift === S.shift) expireShift(); }, remaining);
+}
+
 async function updateShift(action = "read", quiet = false) {
   const shift = S.shift;
   if (!S.role || shift.busy || (quiet && (shift.refreshing || document.hidden))) return;
@@ -446,27 +496,30 @@ async function updateShift(action = "read", quiet = false) {
   try {
     let data;
     if (action === "open") {
+      const device = await shiftDeviceId();
       const position = await shiftLocation();
       if (!current()) return;
-      data = await timedRpc("open_staff_shift", position);
+      data = await timedRpc("open_staff_shift", { ...position, p_device_id: device });
     } else if (action === "close") data = await timedRpc("close_staff_shift", { p_shift_id: id });
     else data = await timedRpc("staff_shift_state", {});
     if (!current()) return;
     if (!data || (action === "open" && !data.active_id)) throw new Error("shift_unavailable");
+    scheduleShiftEnd(shift, data);
     shift.data = data;
     if (action === "open") {
       S.mode = "shift";
       S.tab = "shift";
       void loadWorkspace();
     } else if (action === "close" || (S.mode === "shift" && id !== data.active_id)) {
-      S.mode = "verify";
-      S.tab = "shift";
-      S.stockChange = null;
-      S.pastryAct.report = S.writeoff.report = null;
-      window.scrollTo(0, 0);
+      leaveShift();
       if (action === "close") toast("Смена завершена");
     }
   } catch (error) {
+    if (current() && error?.message?.includes("shift_closed") && onShift()) {
+      shift.data = null;
+      leaveShift();
+      shift.error = shiftError(error);
+    }
     if (current() && !quiet) shift.error = shiftError(error);
   } finally {
     if (current()) {
@@ -1749,7 +1802,7 @@ function renderPastryIntake() {
     <select class="field" id="intake-item" ${counting ? "disabled" : disabled}>${options.map(entry => `<option value="${esc(entry.key)}" ${entry.key === current.key ? "selected" : ""}>${pastry && displayNeed(balances?.[entry.key]) ? "Передать · " : ""}${esc(entry.title)}</option>`).join("")}</select>
     ${balance ? `<div style="margin:12px 0">${pastryBalanceText(current, balance)}</div>
       ${counting ? `<p>Укажите весь готовый к продаже запас на складе без витрины. Если запаса нет, введите 0.</p>`
-        : `<button class="btn line sm" data-act="storage-start" data-key="${esc(current.key)}" ${disabled}>${balance.store_units == null ? "Посчитать склад" : "Пересчитать склад"}</button>
+        : `<button class="btn storage-action" data-act="storage-start" data-key="${esc(current.key)}" ${disabled}>${balance.store_units == null ? "Хранение · посчитать склад" : "Хранение · Пересчитать склад"}</button>
           ${displayNeed(balance) ? '<p class="note">Чтобы уменьшить запас, сначала запишите передачу на витрину.</p>' : ""}`}` : ""}
     <div class="intake-fields">${(handoff ? [1] : current.portions).map(size => `<div>
       <label class="f" for="intake-count-${size}">${handoff ? "Количество, шт." : esc(intakePortionText(current.counted === "cut", size))}</label>
@@ -1757,7 +1810,7 @@ function renderPastryIntake() {
         value="${esc(pending?.quantity ?? state.fields[size] ?? "")}" ${disabled}></div>`).join("")}
     ${handoff && current.counted === "cut" ? `<div><label class="f" for="intake-portion">Размер</label><select class="field" id="intake-portion" ${disabled}>${current.portions.map(size =>
       `<option value="${size}" ${(pending?.portion ?? portion) === size ? "selected" : ""}>${esc(intakePortionText(true, size))}</option>`).join("")}</select></div>` : ""}</div>
-    <div class="row intake-actions"><button class="btn" data-act="${counting ? "storage-save" : "intake-save"}" data-key="${esc(current.key)}" ${state.busy ? "disabled" : ""}>${state.busy ? "Сохраняем…" : counting ? "Сохранить остаток на складе" : pending || balance?.store_units != null ? "Подтвердить передачу" : pastry ? "Записать передачу" : "Сохранить начальный остаток"}</button>
+    <div class="row intake-actions"><button class="btn ${counting ? "storage-action" : pastry ? "display-action" : ""}" data-act="${counting ? "storage-save" : "intake-save"}" data-key="${esc(current.key)}" ${state.busy ? "disabled" : ""}>${state.busy ? "Сохраняем…" : counting ? "Хранение · сохранить остаток" : pastry ? pending ? "Повторить передачу на витрину" : "Записать передачу на витрину" : "Сохранить начальный остаток"}</button>
       ${counting ? `<button class="link" data-act="storage-cancel" ${disabled}>Отмена</button>` : ""}</div>
   </div>` : `<p class="note">${pastry ? "Передачи станут доступны после начального подсчёта управляющим." : "Начальные остатки всех позиций внесены."}</p>`;
   const todayRows = data.transfers.length ? renderIntakeRows(data.transfers, false) : "<p>Сегодня передач ещё нет.</p>";
@@ -2518,7 +2571,8 @@ document.addEventListener("click", async (ev) => {
   }
   if (d.act === "signout") { sessionManager.signOut(); return render(); }
   if (["open", "close"].includes(S.shift.busy)) return;
-  if (d.act === "choose-mode") { S.mode = "choose"; S.shift = {}; return render(); }
+  if (expireShift()) return;
+  if (d.act === "choose-mode") { clearTimeout(S.shift.timer); S.mode = "choose"; S.shift = {}; return render(); }
   if (d.act === "employee") { S.mode = "verify"; return updateShift(); }
   if (d.act === "shift-refresh") return updateShift();
   if (d.act === "shift-open") return updateShift("open");
@@ -2698,9 +2752,11 @@ window.addEventListener("storage", event => {
 });
 window.setInterval(syncPastryBalances, 30000);
 function syncShift() {
-  if (S.mode === "shift" || (S.mode === "remote" && S.tab === "shift")) void updateShift("read", true);
+  if (document.hidden || expireShift()) return;
+  if (S.mode === "shift" || S.mode === "verify" || (S.mode === "remote" && S.tab === "shift")) void updateShift("read", true);
 }
 window.setInterval(syncShift, 60000);
+window.addEventListener("pageshow", event => { if (event.persisted) syncShift(); });
 document.addEventListener("visibilitychange", () => {
   void syncPastryBalances();
   syncShift();

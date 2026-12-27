@@ -3,20 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' https://dmuhzirtkdbklperdzrz.supabase.co https://api.mymemory.translated.net; img-src 'self' blob: data: https://dmuhzirtkdbklperdzrz.supabase.co">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' https://dmuhzirtkdbklperdzrz.supabase.co https://api.mymemory.translated.net; img-src 'self' blob: data: https://dmuhzirtkdbklperdzrz.supabase.co">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#FAF7F1">
-<link rel="stylesheet" href="./theme.css?v=2.0.25">
-<script src="./theme.js?v=2.0.25"></script>
+<link rel="stylesheet" href="./theme.css?v=2.0.26">
+<script src="./theme.js?v=2.0.26"></script>
 <title>DAD Админка</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="icon-180.png">
 <link rel="preconnect" href="https://dmuhzirtkdbklperdzrz.supabase.co" crossorigin>
 <link rel="preload" href="./previews/catalog.json?v=2.0.21" as="fetch" crossorigin>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <style>
+  @font-face { font-family: Montserrat; src: url("./fonts/Montserrat.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--blue); font-family: Montserrat, system-ui, sans-serif; font-size: 14px; line-height: 1.4; }
   button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
@@ -48,6 +46,11 @@
   label.f { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin: 10px 0 4px; }
   .row { display: flex; gap: 12px; align-items: center; }
   .intake-actions { flex-wrap: wrap; justify-content: space-between; }
+  .btn.storage-action, .btn.display-action { min-height: 48px; padding: 12px 18px; font-size: 15px; }
+  .btn.storage-action { color: #104f7c; background: #d6efff; margin: 4px 0 12px; }
+  .btn.display-action { color: #fff; background: #176941; }
+  [data-theme="dark"] .btn.storage-action { color: #d4efff; background: #164464; }
+  [data-theme="dark"] .btn.display-action { color: #081f15; background: #82dfac; }
   .intake-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 0 12px; margin-bottom: 12px; }
   .intake-history { list-style: none; margin: 0; padding: 0; }
   .intake-history li { padding: 10px 0; border-bottom: 1px solid var(--hair); }
@@ -249,7 +252,7 @@
   </div>
 </dialog>
 <div id="root"></div>
-<script src="./common.js?v=2.0.25"></script>
-<script src="./admin.js?v=2.0.25"></script>
+<script src="./common.js?v=2.0.26"></script>
+<script src="./admin.js?v=2.0.26"></script>
 </body>
 </html>

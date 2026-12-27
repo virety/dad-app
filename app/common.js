@@ -8,8 +8,6 @@
   const STAFF_ROLES = new Set(["admin", "manager", "staff", "pastry"]);
   const REQUEST_TIMEOUT = 8000;
   const SESSION_REFRESH_WINDOW = 60000;
-  const font = document.querySelector("link[data-menu-font]");
-  if (font) font.media = "all";
 
   const store = {
     get(key, fallback) {
