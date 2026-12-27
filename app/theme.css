@@ -38,7 +38,7 @@
   [data-theme="dark"] .search { border-color: var(--hair); }
   [data-theme="dark"] .field::placeholder { color: var(--muted); }
   [data-theme="dark"] .btn.line { background: transparent; }
-  [data-theme="dark"] .close { color: #28369A; }
+  [data-theme="dark"] .close { color: #000; }
   [data-theme="dark"] dialog { background: var(--surface); }
 }
 @media screen and (min-width: 1000px) {
