@@ -1063,12 +1063,20 @@ function syncPageScroll(overlay, currentScroll) {
 }
 
 let detailTrigger = null;
-function openItemDetail(id, trigger = null, record = true) {
+function openItemDetail(id, trigger = null, record = true, line = null) {
   const item = findItem(id);
   if (!item || item.hidden) return;
   detailTrigger = trigger;
-  S.item = { id };
-  if (record && window.history.state?.dadItem !== id) window.history.pushState({ ...window.history.state, dadItem: id }, "");
+  // A cart row is a recipe to preview. Changing the preview must not edit the order.
+  S.item = line ? {
+    id, size: line.amount, milk: line.milk, flavor: line.flavor, qty: 1,
+    addons: [...(line.addons || [])], decided: true, omissions: omissionIds(line),
+    noSauce: line.noSauce, temperature: line.temperature, diluteIce: line.diluteIce,
+    noSyrup: line.noSyrup, syrupId: line.replacementSyrup?.id,
+  } : { id };
+  if (record && window.history.state?.dadItem !== id) {
+    window.history.pushState({ ...window.history.state, dadItem: id, dadLine: line ? lineKey(line) : null }, "");
+  }
   render();
   document.getElementById("sheet")?.scrollTo(0, 0);
   document.querySelector('#sheet [data-act="close"]')?.focus({ preventScroll: true });
@@ -1076,10 +1084,38 @@ function openItemDetail(id, trigger = null, record = true) {
 
 function dismissItemDetail() {
   const id = S.item?.id;
+  const added = S.item?.added;
   finishItemPinch();
   S.item = null;
   S.extras = null;
+  if (added) {
+    if (S.tab !== "menu") {
+      pageScrollBeforeSheet = S.navigation.find(entry => entry.tab === "menu")?.y ?? 0;
+    }
+    S.navigation = [];
+    S.tab = "menu";
+    S.checkout.error = null;
+  }
+  const menuY = pageScrollBeforeSheet;
   render();
+  if (added) {
+    detailTrigger = null;
+    // Browser history may restore the previous cart's offset after popstate.
+    requestAnimationFrame(() => {
+      if (S.tab !== "menu" || S.item) return;
+      window.scrollTo(0, menuY ?? 0);
+      syncCategory(true);
+      $app.querySelector(".cart-open")?.focus({ preventScroll: true });
+      if (added.flight) {
+        $app.querySelector(".catalog")?.animate([
+          { opacity: .55, transform: "translateY(10px)" },
+          { opacity: 1, transform: "translateY(0)" }
+        ], { duration: 230, easing: "ease-out" });
+        flyToCart(added.flight);
+      }
+    });
+    return;
+  }
   const trigger = detailTrigger?.isConnected ? detailTrigger
     : id && [...$app.querySelectorAll("[data-item]")].find(button => button.dataset.item === id);
   trigger?.focus?.({ preventScroll: true });
@@ -1141,7 +1177,10 @@ window.addEventListener("popstate", event => {
     return;
   }
   const id = event.state?.dadItem;
-  if (id && S.item?.id !== id) openItemDetail(id, null, false);
+  if (id && S.item?.id !== id) {
+    const line = event.state.dadLine && S.cart.find(l => l.id === id && lineKey(l) === event.state.dadLine);
+    openItemDetail(id, null, false, line);
+  }
   else if (!id && S.item) dismissItemDetail();
 });
 
@@ -1190,10 +1229,10 @@ function flightSource(button) {
   const photo = card?.querySelector(".thumb img[data-loaded], .hero img[data-loaded], img.hero[data-loaded]");
   const rect = photo?.getBoundingClientRect();
   const visible = rect && rect.bottom > 0 && rect.top < innerHeight;
-  return { src: photo?.src, origin: visible ? rect : button.getBoundingClientRect() };
+  return { src: photo?.src, origin: visible ? rect : button.getBoundingClientRect(), fromDetail: card?.id === "sheet" };
 }
 function flyToCart(source) {
-  const target = document.querySelector("#item-cart-count, .cart-open");
+  const target = document.querySelector(".cart-open");
   if (!source || !target) return;
   const { src, origin } = source;
   const dest = target.getBoundingClientRect();
@@ -1209,7 +1248,7 @@ function flyToCart(source) {
   document.body.appendChild(dot);
   const flight = dot.animate([
     { transform: "translate(0,0) scale(1)", opacity: 1 },
-    { transform: `translate(${dx * .52 + 32}px,${Math.min(-34, dy * .36)}px) scale(.9)`, offset: .35 },
+    { transform: `translate(${dx * .52 + 32}px,${Math.min(source.fromDetail ? -64 : -34, dy * .36)}px) scale(.9)`, offset: .35 },
     { transform: `translate(${dx}px,${dy}px) scale(.2)`, opacity: 0 }
   ], { duration: 520, easing: "cubic-bezier(.22,.66,.46,1)", fill: "forwards" });
   flight.oncancel = flight.onfinish = () => dot.remove();
@@ -1616,7 +1655,7 @@ function renderItem() {
         ${itemAvailable(item) ? "" : `<div class="warn" style="font-weight:800;margin-top:6px">⏱ ${t("Сейчас нет в наличии", "Out of stock right now")}</div>`}
         ${promo ? `<div class="warn" style="font-weight:800;margin-top:8px"><span class="pct">−${promo.percent}%</span> ${esc(promoTitle(promo))} · ${promoHours(promo)}</div>` : ""}
         ${item.description ? `<p class="item-copy item-description">${productText(L(item.description))}</p>` : ""}
-        ${!inlineExtras && offered.length ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ", "可选加料：")}${esc(addonGroupTitles(offered).map(title => title.toLowerCase()).join(addonSeparator()))}${t(" — предложим при заказе", " — offered when you add it", "，加入购物车时可选择。")}</p>` : ""}
+        ${!inlineExtras && offered.length && !st.decided ? `<p style="margin:8px 0 0;font-size:13px;font-weight:600">${t("Можно добавить: ", "You can add: ", "可选加料：")}${esc(addonGroupTitles(offered).map(title => title.toLowerCase()).join(addonSeparator()))}${t(" — предложим при заказе", " — offered when you add it", "，加入购物车时可选择。")}</p>` : ""}
         ${item.ingredients ? `<p class="note" style="margin:6px 0 0">${t("Состав: ", "Ingredients: ")}${esc(L(item.ingredients))}</p>` : ""}</div>
       ${bottledDrinks.has(catalogId(item.id)) && v.unit === "ml" && sizes.length === 1 ? `<div class="label">${t("Объём", "Size", "容量")} · ${v.amount} ${unit(v.unit)}</div>` : ""}
       ${!nutrition && servingGrams(v, source, excluded) ? `<div class="label">${t("Выход", "Serving size", "份量")} · ${portion}</div>` : ""}
@@ -2046,15 +2085,17 @@ function renderCart() {
     const details = [isCakePreorder(r.v) ? portion + t(" · предзаказ", " · pre-order") : r.v.unit === "pc" && !servingGrams(r.v, f) ? null : portion, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
     const ok = available(l.id, l.flavor, r.v);
     const removed = excludedComponents(r.v, l).map(component => L(component.name)).filter(Boolean);
-    return `<div class="row cart-line">${thumb(l.id)}<div class="row-content"><div class="info"><span class="name word-label">${productText(L(r.item.name))}</span><span class="meta word-label">${productText(details)}</span>
+    return `<div class="row cart-line"><button type="button" class="cart-product" data-cart-line="${i}" ${S.checkout.busy ? "disabled" : ""}>
+      ${thumb(l.id)}<span class="info"><span class="name word-label">${productText(L(r.item.name))}</span><span class="meta word-label">${productText(details)}</span>
       ${preparation ? `<span class="drink-notes">${productText(preparation)}</span>` : ""}
       ${extras.length ? `<span class="meta word-label" style="color:var(--blue);font-weight:600">+ ${productText(extras.map(a => addonName(a).toLowerCase()).join(addonSeparator()))}</span>` : ""}
       ${renderRemovedIngredients(removed)}
       ${missingKitchenAddon(l) ? `<span class="out">${t("Добавка недоступна. Удалите блюдо и выберите добавки заново.", "An extra is unavailable. Remove this dish and choose again.", "配菜已售罄，请移除此菜品并重新选择。")}</span>` : ""}
       ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
-      ${ok ? (over.has(lineKey(l)) ? `<span class="out">${t("Уменьшите количество", "Reduce quantity")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}</div>
-      <div class="cart-actions">${p != null ? `<span class="price">${price(p * l.quantity)}</span>` : ""}
-      <div class="qty" style="height:36px"><button data-dec="${i}" style="height:34px;width:34px">−</button><span>${l.quantity}</span><button data-inc="${i}" style="height:34px;width:34px">+</button></div></div></div></div>`;
+      ${ok ? (over.has(lineKey(l)) ? `<span class="out">${t("Уменьшите количество", "Reduce quantity")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}
+      <span class="line-cost">${p != null && l.quantity > 1 ? `<span>${price(p)} × ${l.quantity}</span>` : ""}
+        <b class="price">${p == null ? "—" : price(p * l.quantity)}</b></span></span></button>
+      <div class="qty"><button data-dec="${i}" aria-label="${t("Уменьшить", "Decrease", "减少")} · ${esc(L(r.item.name))}">−</button><span>${l.quantity}</span><button data-inc="${i}" aria-label="${t("Увеличить", "Increase", "增加")} · ${esc(L(r.item.name))}">+</button></div></div>`;
   }).join("");
   const nutrition = cartNutrition();
   const hasKitchenExtras = S.cart.some(l => addonsOf(l).some(kitchenExtra));
@@ -2585,6 +2626,12 @@ document.addEventListener("click", async (e) => {
   if (e.target.id === "sheet" && S.item) { closeItemDetail(); return; }
   const b = e.target.closest("button, [data-item]"); if (!b) return;
   const d = b.dataset, c = S.checkout, a = S.account;
+  if (S.item?.added) return;
+  if (d.cartLine != null) {
+    const line = S.cart[Number(d.cartLine)];
+    if (!c.busy && line && resolve(line)) openItemDetail(line.id, b, true, line);
+    return;
+  }
   if (d.deliveryStreet) { chooseDeliveryStreet(d.deliveryStreet); return; }
   if (d.tab) {
     const back = d.back && S.navigation.pop();
@@ -2596,7 +2643,7 @@ document.addEventListener("click", async (e) => {
     }
     closeStreetPicker();
     if (S.item && window.history.state?.dadItem) {
-      window.history.replaceState({ ...window.history.state, dadItem: null }, "");
+      window.history.replaceState({ ...window.history.state, dadItem: null, dadLine: null }, "");
     }
     if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
     if (d.tab !== "account") S.showHistory = false;
@@ -2729,6 +2776,7 @@ document.addEventListener("click", async (e) => {
   if (d.extra && S.extras) { const c = S.extras.chosen; S.extras.chosen = c.includes(d.extra) ? c.filter(x => x !== d.extra) : [...c, d.extra]; render(); return; }
   if (d.replaceSyrup && S.extras?.step === "syrup" && replacementSyrups().some(a => a.id === d.replaceSyrup)) {
     S.item.syrupId = d.replaceSyrup;
+    S.item.decided = true;
     delete S.item.noSyrup;
     closeSyrupPicker();
     return;
@@ -2756,6 +2804,7 @@ document.addEventListener("click", async (e) => {
       if (S.extras?.step !== "syrup") break;
       delete S.item.syrupId;
       S.item.noSyrup = d.act === "syrup-none";
+      S.item.decided = true;
       closeSyrupPicker();
       break;
     case "extras-pick": S.extras.step = "pick"; render(); break;
@@ -2777,7 +2826,7 @@ document.addEventListener("click", async (e) => {
       }
       // A drink with add-ons asks «Добавить что-нибудь?» first.
       const offered = addonsFor(item);
-      if (!extras && !st.decided && offered.length && !offered.some(kitchenExtra)) { S.extras = { step: "ask", chosen: [], q: "" }; render(); break; }
+      if (!extras && !st.decided && !st.addons?.length && offered.length && !offered.some(kitchenExtra)) { S.extras = { step: "ask", chosen: [], q: "" }; render(); break; }
       const addons = d.act === "extras-none" ? [] : extras?.chosen || st.addons || [];
       if (addons.some(id => !offered.some(a => a.id === id))) {
         st.addons = addons.filter(id => offered.some(a => a.id === id));
@@ -2787,10 +2836,8 @@ document.addEventListener("click", async (e) => {
       }
       const flight = flightSource(b);
       if (!addToCart(item, v, st.qty, st.flavor, addons, st)) break;
-      st.addons = addons; st.decided = true; S.extras = null;
-      render();
-      flyToCart(flight);
-      if (extras) document.getElementById("item-add")?.focus({ preventScroll: true });
+      st.added = { flight };
+      closeItemDetail();
       break;
     }
     case "empty": S.cart = []; c.sbpEarlyAccess = c.prepayRequired = false; store.set("cart", S.cart); render(); break;

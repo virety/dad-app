@@ -144,12 +144,17 @@
   .pct { display: inline-block; background: var(--warn); color: var(--on-fill); border-radius: 999px; padding: 1px 7px; font-size: 13px; font-weight: 900; }
   .row .price .pct { display: table; margin: 0 0 2px auto; }
   .row-content { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
-  .cart-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-  @media (max-width: 30em) {
-    .cart-line { flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; }
-    .cart-line .row-content { flex: 1 1 min-content; max-width: 100%; flex-direction: column; align-items: stretch; gap: 6px; }
-    .cart-actions { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
-    .cart-actions .qty { margin-left: auto; }
+  .cart-product { min-width: 0; flex: 1; display: flex; align-items: center; gap: 12px; text-align: left; }
+  .cart-product .thumb { width: clamp(52px, 16vw, 72px); height: auto; aspect-ratio: 1; }
+  .cart-product .meta { display: block; overflow: visible; }
+  .line-cost { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; font-variant-numeric: tabular-nums; }
+  .line-cost span { color: var(--muted); font-size: 14px; }
+  .cart-line .qty { height: 40px; }
+  .cart-line .qty button { height: 42px; width: 38px; }
+  @media (max-width: 359px) {
+    .cart-line, .cart-product { gap: 8px; }
+    .cart-line .qty button { width: 34px; }
+    .cart-line .info .name { font-size: 16px; }
   }
   .badge { align-self: flex-start; background: var(--blue); color: var(--on-fill); font-size: 12px; font-weight: 900; border-radius: 999px; padding: 2px 6px; }
   .out { font-size: 13px; font-weight: 800; color: var(--warn); text-transform: uppercase; }
@@ -469,6 +474,6 @@
 <script src="./common.js?v=2.0.27"></script>
 <script src="./avatar.js?v=2.0.21"></script>
 <script src="./addon-zh.js?v=2.0.27"></script>
-<script src="./menu.js?v=2.0.28"></script>
+<script src="./menu.js?v=2.0.29"></script>
 </body>
 </html>
