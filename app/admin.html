@@ -54,8 +54,10 @@
   .intake-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 0 12px; margin-bottom: 12px; }
   .intake-history { list-style: none; margin: 0; padding: 0; }
   .intake-history li { padding: 10px 0; border-bottom: 1px solid var(--hair); }
-  .word-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; word-break: normal; hyphens: none; }
-  .whole-word { white-space: nowrap; }
+  .word-label, .stock-table td:first-child, .menu-table td:nth-child(2), .chip[data-target], .folder-dialog b {
+    min-width: 0; white-space: normal; overflow-wrap: anywhere; hyphens: none;
+  }
+  .whole-word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; vertical-align: top; }
   .table-scroll { overflow-x: auto; max-width: 100%; }
   .stock-controls { flex-wrap: wrap; gap: 8px; }
   .stock-controls b { flex: 1 1 106px; }
@@ -65,7 +67,13 @@
     .stock-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; border-bottom: 1px solid var(--hair); }
     .stock-table td { border-bottom: 0; padding: 8px 4px; overflow-wrap: anywhere; }
     .stock-table td:last-child { grid-column: 1 / -1; }
-    .stock-table .whole-word { white-space: normal; }
+  }
+  @media (max-width: 600px) {
+    .menu-table, .menu-table tbody, .menu-table .cat, .menu-table .cat td { display: block; }
+    .menu-table thead, .menu-table td:empty { display: none; }
+    .menu-table tr[data-edit] { display: grid; grid-template-columns: 56px minmax(0, 1fr); border-bottom: 1px solid var(--hair); }
+    .menu-table tr[data-edit] td { grid-column: 2; padding: 4px; border-bottom: 0; }
+    .menu-table tr[data-edit] td:first-child { grid-column: 1; grid-row: 1 / span 3; padding-top: 8px; }
   }
   .menu-tools { flex-wrap: wrap; }
   .folders { max-width: 960px; overflow-wrap: anywhere; scroll-margin-top: 20px; }
@@ -170,6 +178,9 @@
   .menu-flavor label.link { cursor: pointer; }
   .flavor-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 0 8px; }
   .flavor-fields .field { margin-top: 4px; padding-inline: 7px; }
+  .cut-row { padding: 8px 0; border-bottom: 1px solid var(--hair); }
+  .cut-row .f { margin-top: 4px; }
+  .cut-row input::placeholder { color: var(--secondary); opacity: 1; }
   .card { border: 1.5px solid var(--rule); border-radius: 14px; padding: 14px 16px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
   .tile { border: 1.5px solid var(--blue); border-radius: 14px; padding: 10px 12px; }
@@ -253,6 +264,6 @@
 </dialog>
 <div id="root"></div>
 <script src="./common.js?v=2.0.26"></script>
-<script src="./admin.js?v=2.0.26"></script>
+<script src="./admin.js?v=2.0.28"></script>
 </body>
 </html>

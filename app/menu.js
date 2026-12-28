@@ -31,7 +31,7 @@ const STATUS = {
   new: ["Бариста проверяет оплату и заказ", "The barista is checking the payment and the order"],
   waiting: ["Кое-чего не хватает — выберите замену", "Something ran out — choose a replacement"],
   accepted: ["Готовится", "Being prepared"], ready: ["Готов — заберите на баре", "Ready — pick it up at the bar"],
-  done: ["Выдан. Приятного аппетита!", "Picked up. Enjoy!"], rejected: ["Нет в наличии", "Out of stock"],
+  done: ["Выдан", "Picked up", "已取餐"], rejected: ["Нет в наличии", "Out of stock"],
   cancelled: ["Отменён", "Cancelled"], no_show: ["Заказ не забрали", "Not picked up"],
 };
 const FINISHED = ["done", "rejected", "cancelled", "no_show"];
@@ -1033,7 +1033,7 @@ function statusText(o) {
   if (o.delivery_address && o.status === "ready") return t("Заказ готов к доставке", "Ready for delivery");
   if (o.delivery_address && o.status === "done") return t("Заказ передан курьеру", "Handed to the courier");
   return waitingForStaff(o) && !isEarlySbp(o) ? t("Ждёт подтверждения бариста", "Awaiting confirmation by the barista")
-    : STATUS[o.status][S.lang === "ru" ? 0 : 1];
+    : t(...STATUS[o.status]);
 }
 async function guestAction(action, items) {
   const ref = S.myRef;
@@ -1395,7 +1395,9 @@ function renderMenu() {
   } else if (S.menu) {
     body = `${renderNewsRail()}
       <nav class="chips" aria-label="${t("Категории", "Categories", "分类")}">${categories.map(c => `<button class="chip" data-cat="${esc(c.id)}">${esc(L(c.title))}</button>`).join("")}</nav>
-      ${categories.map(c => `<section class="items" id="cat-${esc(c.id)}" aria-label="${esc(L(c.title))}">${c.items.map(itemRow).join("")}</section>`).join("")}
+      ${categories.map(c => `<section class="items" id="cat-${esc(c.id)}" aria-labelledby="category-${esc(c.id)}">
+        <h2 class="category-title" id="category-${esc(c.id)}">${esc(L(c.title))}</h2>
+        ${c.items.map(itemRow).join("")}</section>`).join("")}
       ${!categories.length && S.excludedAllergens.size ? `<p class="note">${t("С выбранными ограничениями здесь нет позиций. Фильтр можно изменить в профиле.", "No matches here. You can change the filter in Profile.", "没有匹配项。您可以在个人资料中更改筛选条件。")}</p>` : ""}
       ${installHint()}`;
   }

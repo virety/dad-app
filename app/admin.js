@@ -789,7 +789,7 @@ function renderMenu() {
       <button class="btn" data-act="new-item" ${S.catalogReady && hasCategories ? "" : "disabled"}>+ Новая позиция</button></div>
     ${S.catalogReady && !hasCategories ? `<p class="note">${S.role === "admin"
       ? 'Создайте или восстановите категорию на вкладке «Разделы».' : "Нет доступных категорий. Обратитесь к владельцу."}</p>` : ""}
-      <div class="table-scroll"><table><thead><tr><th></th><th>Позиция</th><th>Цены</th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table></div></div>
+      <div class="table-scroll"><table class="menu-table"><thead><tr><th></th><th>Позиция</th><th>Цены</th><th>Остаток</th></tr></thead><tbody>${html}</tbody></table></div></div>
     ${S.edit ? `<div class="drawer-bg" data-act="close-edit"></div>${renderEditor()}` : ""}</div>`;
 }
 
@@ -830,6 +830,35 @@ function readWeight(value) {
   const grams = Number(value);
   if (!Number.isInteger(grams) || grams <= 0 || grams > 1000000) throw new Error("Укажите вес в граммах целым положительным числом.");
   return grams;
+}
+function sliceWeight(whole, amount) {
+  return whole > 0 ? Math.round(whole / amount) : null;
+}
+function renderCutNutrition(edit, value) {
+  const cuts = edit.row?.item.variants.filter(v => v.unit === "cut") || [];
+  const original = cuts.find(v => v.amount === 1)?.nutritionWeightGrams;
+  const whole = value("e-weight", original);
+  const rows = CUTS.filter(a => edit.portions.includes(a)).map(amount => {
+    const variant = cuts.find(v => v.amount === amount);
+    const name = cutText(amount);
+    const weight = variant?.nutritionWeightGrams;
+    // A blank override follows the whole cake, including when its weight changes.
+    const custom = weight === sliceWeight(original, amount) ? "" : weight;
+    const id = "e-c-weight-" + amount;
+    return `<div class="cut-row"><b>${name}</b><div class="flavor-fields">
+      ${amount === 1 ? "" : `<label class="f">Вес, г<input class="field" inputmode="numeric" aria-label="${name} · Вес, г"
+        id="${id}" data-cut-weight="${amount}" value="${value(id, custom)}" placeholder="${sliceWeight(whole, amount) ?? ""}"></label>`}
+      ${nutritionFields.map(([key, label]) => {
+        const field = `e-c-${key}-${amount}`;
+        return `<label class="f">${label}<input class="field" inputmode="decimal" aria-label="${name} · ${label}" id="${field}" value="${value(field, variant?.nutrition?.[key])}"></label>`;
+      }).join("")}
+    </div></div>`;
+  });
+  return `<h2>Вес и КБЖУ на порцию</h2>
+    <label class="f">Вес целого изделия, г<input class="field" type="number" min="1" id="e-weight" value="${whole}"></label>
+    ${edit.portions.some(a => a !== 1) ? '<p class="note">Укажите вес кусочка или оставьте поле пустым для расчёта по весу целого изделия.</p>' : ""}
+    ${rows.join("")}
+    ${edit.portions.includes(1) && edit.portions.length > 1 ? '<button class="link small" data-act="kbju-split">Посчитать КБЖУ порций из строки «целиком»</button>' : ""}`;
 }
 function withNutrition(variant, nutrition, grams = variant.nutritionWeightGrams) {
   const same = nutrition
@@ -877,7 +906,7 @@ function renderItemPhotos(edit) {
 function renderFlavors(item, value, busy) {
   const flavors = item.flavors || [], mochi = isMochi(item), juice = productKind(item) === RICH_JUICE;
   const title = mochi ? "Вкусы моти" : juice ? "Вкусы сока" : flavors.some(f => f.group) ? "Сорта" : "Вкусы";
-  const help = mochi ? "Укажите КБЖУ за 1 шт. Если данных нет, оставьте все четыре поля пустыми."
+  const help = mochi ? "Укажите вес и КБЖУ за 1 шт. Если вес вкуса не указан, действует общий вес. Если КБЖУ неизвестны, оставьте все четыре поля пустыми."
     : juice ? "Укажите КБЖУ за порцию каждого вкуса. Общие КБЖУ действуют, пока ни у одного вкуса нет своих значений." : "";
   const sizes = amounts(item);
   return `<h2>${title}</h2>
@@ -903,7 +932,7 @@ function renderFlavors(item, value, busy) {
             return `<label class="f">Цена, ₽${sizes.length > 1 ? " · " + esc(amountText(item, a)) : ""}
               <input class="field" type="number" min="0" id="${esc(id)}" value="${value(id, S.prices[photo]?.[a])}"></label>`;
           }).join("")}
-          ${mochi ? `<label class="f">Вес, г<input class="field" type="number" min="1" id="e-fw-${esc(f.id)}" value="${value("e-fw-" + f.id, f.nutritionWeightGrams)}"></label>` : ""}
+          ${mochi ? `<label class="f">Вес, г<input class="field" type="number" min="1" aria-label="${esc(f.name.ru)} · Вес, г" id="e-fw-${esc(f.id)}" value="${value("e-fw-" + f.id, f.nutritionWeightGrams)}"></label>` : ""}
           ${hasFlavorNutrition(item) ? nutritionFields.map(([key, label]) => {
             const id = `e-fn-${f.id}-${key}`;
             return `<label class="f">${label}<input class="field" inputmode="decimal" aria-label="${esc(f.name.ru)} · ${label}" id="${esc(id)}" value="${value(id, f.nutrition?.[key])}"></label>`;
@@ -930,6 +959,7 @@ function renderEditor() {
     : (e.simple ? CUTS.filter(a => e.portions.includes(a)) : amounts(it)).map(a => [a, e.simple ? cutText(a) : amountText(it, a), it ? priceOf(it, a) : ""]);
   const single = it && !isCut(it) && it.variants.length === 1 ? it.variants[0] : null;
   const n = single?.nutrition;
+  const dessert = e.section === "desserts";
   return `<div class="panel"><div class="row editor-heading"><h2>${e.isNew ? "Новая позиция" : "Редактирование"}</h2>
       <button class="link" data-act="close-edit">Закрыть</button></div>
     ${e.isNew ? "" : renderItemPhotos(e)}
@@ -944,22 +974,19 @@ function renderEditor() {
     <label class="f">Состав · русский</label><input class="field" id="e-ingr-ru" value="${v("e-ingr-ru", it?.ingredients?.ru)}">
     <label class="f">Состав · English</label><input class="field" id="e-ingr-en" value="${v("e-ingr-en", it?.ingredients?.en)}">
     ${e.simple ? `<h2>Порция</h2><div class="chips">${units.map(([u, t]) => `<button class="chip ${e.unit === u ? "on" : ""}" data-unit="${u}">${t}</button>`).join("")}</div>
-      ${(e.unit === "cut" || e.unit === "pc" && !isMochi(it)) ? `<label class="f">${e.unit === "cut" ? "Вес целого изделия, г" : "Вес одной штуки, г"}<input class="field" type="number" min="1" id="e-weight" value="${v("e-weight", it?.variants.find(x => x.amount === 1 && x.unit === e.unit)?.nutritionWeightGrams)}"></label>` : ""}
+      ${e.unit === "pc" || dessert && e.unit === "ml" ? `<label class="f">${mochi ? "Общий вес одной штуки, г" : e.unit === "pc" ? "Вес одной штуки, г" : "Вес порции, г"}<input class="field" type="number" min="1" id="e-weight" value="${v("e-weight", single?.nutritionWeightGrams)}"></label>` : ""}
       ${e.unit === "cut" ? `<div class="note">На сколько частей режем (можно несколько):</div><div class="chips" style="margin-top:6px">${CUTS.map(a => `<button class="chip ${e.portions.includes(a) ? "on" : ""}" data-portion="${a}">${cutText(a)}</button>`).join("")}</div>`
         : e.unit !== "pc" ? `<label class="f">${e.unit === "ml" ? "Объём, мл" : "Вес, г"}</label><input class="field" id="e-amount" type="number" min="1" value="${v("e-amount", e.amount)}" style="max-width:160px">` : ""}
       ${e.unit !== "cut" ? `<label class="f">КБЖУ на порцию (если есть)</label><div class="grid3" style="grid-template-columns:repeat(4,1fr)">
         ${[["kcal", "Ккал"], ["protein", "Б"], ["fat", "Ж"], ["carbs", "У"]].map(([k, t]) => `<input class="field" id="e-n-${k}" placeholder="${t}" value="${v("e-n-" + k, n?.[k])}">`).join("")}</div>`
-        : `<label class="f">КБЖУ на порцию (если есть): ккал / белки / жиры / углеводы</label>
-        <table>${CUTS.filter(a => e.portions.includes(a)).map(a => { const pn = it?.variants.find(x => x.unit === "cut" && x.amount === a)?.nutrition;
-          return `<tr><td style="width:90px"><b>${cutText(a)}</b></td>${["kcal", "protein", "fat", "carbs"].map(k => `<td><input class="field" id="e-c-${k}-${a}" value="${v(`e-c-${k}-${a}`, pn?.[k])}"></td>`).join("")}</tr>`; }).join("")}</table>
-        ${e.portions.includes(1) && e.portions.length > 1 ? `<button class="link small" data-act="kbju-split">Посчитать порции из строки «целиком»</button>` : ""}
-        <p class="note">Можно заполнить только «целиком» и нажать кнопку — 1/8, 1/6 и 1/4 посчитаются делением.</p>`}
+        : renderCutNutrition(e, v)}
       <label class="f">Аллергены</label><div class="chips">${Object.entries(ALLERGENS).map(([k, t]) => `<button class="chip ${e.allergens.has(k) ? "on" : ""}" data-allergen="${k}">${t}</button>`).join("")}</div>`
-      : `<h2>КБЖУ на порцию</h2><div class="table-scroll"><table><thead><tr><th>Вариант</th>${nutritionFields.map(([, label]) => `<th>${label}</th>`).join("")}</tr></thead><tbody>
+      : `<h2>${dessert ? "Вес и " : ""}КБЖУ на порцию</h2><div class="table-scroll"><table><thead><tr><th>Вариант</th>${dessert ? "<th>Вес, г</th>" : ""}${nutritionFields.map(([, label]) => `<th>${label}</th>`).join("")}</tr></thead><tbody>
         ${it.variants.map((variant, index) => `<tr><td>${esc(amountText(it, variant.amount))}${variant.milk ? " · " + esc(nutritionMilks[variant.milk] || variant.milk) : ""}</td>
+          ${dessert ? `<td><input class="field" inputmode="numeric" aria-label="${esc(amountText(it, variant.amount))} · Вес, г" id="e-v-${index}-weight" value="${v(`e-v-${index}-weight`, variant.nutritionWeightGrams ?? (variant.unit === "g" ? variant.amount : ""))}" style="min-width:70px"></td>` : ""}
           ${nutritionFields.map(([key, label]) => `<td><input class="field" inputmode="decimal" aria-label="${label}" id="e-v-${index}-${key}" value="${v(`e-v-${index}-${key}`, variant.nutrition?.[key])}" style="min-width:70px"></td>`).join("")}</tr>`).join("")}</tbody></table></div>`}
     <h2>Цены, ₽</h2><div class="grid3">${priceFields.map(([a, label, p]) => `<div><label class="f">${esc(label)}</label><input class="field" type="number" min="0" id="e-price-${a}" value="${v("e-price-" + a, p)}"></div>`).join("")}</div>
-    ${hasPreorders ? `<p class="note">Целиком — стандартный торт 14 см. Цена предзаказа рассчитывается автоматически: 18 см — ×2, 25 см — ×3.</p>` : ""}
+    ${hasPreorders ? `<p class="note">Целиком — стандартный торт 14 см. Вес и цена предзаказа рассчитываются автоматически. Для 18 см — ×2, для 25 см — ×3.</p>` : ""}
     ${it && it.variants.some(x => x.milk && x.milk !== "regular") ? `<div class="grid3">${amounts(it).map(a => `<div><label class="f">${a} мл · на альт. молоке</label>
       <input class="field" type="number" min="0" id="e-alt-${a}" placeholder="как на обычном" value="${v("e-alt-" + a, S.prices[it.id + ":alt"]?.[a])}"></div>`).join("")}</div>
       <p class="note">Полная цена напитка на безлактозном, банановом, кокосовом или миндальном молоке. Пусто — как на обычном.</p>` : ""}
@@ -1149,7 +1176,11 @@ async function saveItem() {
     changeFlavors = flavorEdits(it, t);
     const old = it?.variants || [];
     if (!e.simple) {
-      variants = old.map((variant, index) => withNutrition(variant, readNutrition(t, `e-v-${index}-`)));
+      variants = old.map((variant, index) => {
+        const prefix = `e-v-${index}-`;
+        const grams = (prefix + "weight") in t ? readWeight(t[prefix + "weight"]) : variant.nutritionWeightGrams;
+        return withNutrition(variant, readNutrition(t, prefix), grams);
+      });
     } else {
       const allergens = Object.keys(ALLERGENS).filter(k => e.allergens.has(k));
       const mayContain = [...new Set(old.flatMap(v => v.mayContain || []))].filter(a => !e.allergens.has(a));
@@ -1158,20 +1189,19 @@ async function saveItem() {
         const previous = old.find(v => v.unit === unit && v.amount === amount) || {};
         const fields = suffix ? Object.fromEntries(nutritionFields.map(([key]) => [prefix + key, t[prefix + key + suffix]])) : t;
         let grams = previous.nutritionWeightGrams;
-        if (unit === "g" && grams) grams = Number(t["e-amount"]);
-        if ((unit === "cut" || unit === "pc") && "e-weight" in t &&
-            (weight || old.some(v => v.unit === unit && v.amount === 1 && v.nutritionWeightGrams))) {
-          grams = weight ? Math.round(weight / amount) : null;
+        if (unit === "g" && (grams || e.section === "desserts")) grams = Number(t["e-amount"]);
+        if (unit === "cut") {
+          grams = amount === 1 ? weight : readWeight(t["e-c-weight-" + amount]) ?? sliceWeight(weight, amount);
           if (grams === 0) throw new Error("Проверьте вес целого изделия и размер порции.");
-        }
+        } else if ("e-weight" in t) grams = weight;
         return withNutrition({ ...previous, amount, unit, allergens, mayContain }, readNutrition(fields, prefix), grams);
       };
       if (e.unit === "cut") {
         if (!e.portions.length) throw new Error("Выберите хотя бы одну порцию.");
         variants = CUTS.filter(amount => e.portions.includes(amount)).map(amount => buildVariant("cut", amount, "e-c-", "-" + amount));
       } else {
-        const entered = e.unit === "pc" ? 1 : Number(t["e-amount"]);
-        const fixedKey = e.unit === "g" && old.length === 1 && old[0].unit === "g" && old[0].nutritionWeightGrams;
+        const entered = e.unit === "pc" ? (old.length === 1 && old[0].unit === "pc" ? old[0].amount : 1) : Number(t["e-amount"]);
+        const fixedKey = e.unit === "g" && old.length === 1 && old[0].unit === "g" && (old[0].nutritionWeightGrams || e.section === "desserts");
         const amount = fixedKey ? old[0].amount : entered;
         if (!Number.isInteger(entered) || entered <= 0 || entered > 1000000) throw new Error("Укажите вес или объём целым числом.");
         variants = [buildVariant(e.unit, amount, "e-n-")];
@@ -1186,12 +1216,13 @@ async function saveItem() {
   for (const k of ["description", "ingredients"]) if (!item[k]) delete item[k];
   delete item.price;
   const hasFlavors = !!it?.flavors || hasFlavorNutrition(item);
-  if (hasFlavors) {
-    if ("price" in it && amounts(it).every(a => t[e.simple && e.unit !== "cut" ? "e-price-one" : "e-price-" + a] === String(priceOf(it, a) ?? ""))) item.price = it.price;
-    if (e.unit === "pc" && !e.allergens.size) {
-      if (!it.variants[0].allergens) delete variants[0].allergens;
-      if (!it.variants[0].mayContain) delete variants[0].mayContain;
-    }
+  const oldSizes = it ? amounts(it) : [], sizes = amounts(item);
+  const keepPrices = it && (hasFlavors || e.section === "desserts") && oldSizes.length === sizes.length &&
+    sizes.every(a => oldSizes.includes(a) && t[e.simple && e.unit !== "cut" ? "e-price-one" : "e-price-" + a] === String(priceOf(it, a) ?? ""));
+  if (keepPrices && "price" in it) item.price = it.price;
+  if (hasFlavors && e.unit === "pc" && !e.allergens.size) {
+    if (!it.variants[0].allergens) delete variants[0].allergens;
+    if (!it.variants[0].mayContain) delete variants[0].mayContain;
   }
   for (const variant of variants) {
     const field = e.simple && e.unit !== "cut" ? "e-price-one" : "e-price-" + variant.amount;
@@ -1200,18 +1231,18 @@ async function saveItem() {
   // Prices: one per size; empty removes the price (then guests order it at the counter).
   const priceRows = [], drop = [];
   const setPrice = (id, a, raw) => { const p = parseInt(raw); if (raw !== undefined && raw !== "" && !isNaN(p)) priceRows.push({ item_id: id, amount: a, price: p }); else if (raw === "") drop.push([id, a]); };
-  for (const a of amounts(item)) {
+  for (const a of sizes) {
     const raw = e.simple && e.unit !== "cut" ? t["e-price-one"] : t["e-price-" + a];
-    if (hasFlavors && raw === String(priceOf(it, a) ?? "")) continue;
+    if (keepPrices || (hasFlavors && raw === String(priceOf(it, a) ?? ""))) continue;
     setPrice(item.id, a, raw);
   }
   // The price on another milk, per size («cappuccino:alt»).
-  for (const a of amounts(item)) {
+  for (const a of sizes) {
     const raw = t["e-alt-" + a]; if (raw === undefined) continue;
     if (hasFlavors && raw === String(S.prices[item.id + ":alt"]?.[a] ?? "")) continue;
     if (raw === "") { if (S.prices[item.id + ":alt"]?.[a] != null) drop.push([item.id + ":alt", a]); } else setPrice(item.id + ":alt", a, raw);
   }
-  for (const f of item.flavors || []) for (const a of amounts(item)) {
+  for (const f of item.flavors || []) for (const a of sizes) {
     const raw = t[`e-fp-${f.id}-${a}`]; if (raw === undefined) continue;
     if (raw === String(S.prices[item.id + ":" + f.id]?.[a] ?? "")) continue;
     if (raw === "") { if (S.prices[item.id + ":" + f.id]?.[a] != null) drop.push([item.id + ":" + f.id, a]); } else setPrice(item.id + ":" + f.id, a, raw);
@@ -2448,6 +2479,11 @@ document.addEventListener("submit", async (ev) => {
   }
 });
 document.addEventListener("input", (ev) => {
+  if (ev.target.id === "e-weight" && S.edit?.unit === "cut") {
+    for (const field of document.querySelectorAll("[data-cut-weight]")) {
+      field.placeholder = sliceWeight(ev.target.value, field.dataset.cutWeight) ?? "";
+    }
+  }
   if (S.promoPost && ["pp-title", "pp-summary", "pp-description"].includes(ev.target.id)) {
     S.promoPost.typed[ev.target.id.slice(3)] = ev.target.value;
   }
