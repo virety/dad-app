@@ -35,7 +35,7 @@ const S = {
   bundled: null, custom: [], prices: {}, photos: store.get("photos", {}), stop: new Set(), stock: {}, addons: [], promos: [], hours: null, paused: false,
   structure: null, folders: {},
   query: "", edit: null, addon: null, promo: null, audience: null, stats: null, statsFrom: null, statsTo: null,
-  promoPosts: [], promoPostsError: "", promoPost: null,
+  promoPosts: [], promoPostsError: "", promoPost: null, discount: null,
   intake: { data: null, error: null, busy: false, key: "", portion: 1, fields: {} },
   pastryHistory: emptyPastryHistory(),
   pastryAct: { day: "", busy: false, error: null, report: null },
@@ -243,7 +243,7 @@ const amountText = (item, a) => { const v = item.variants.find(v => v.amount ===
 // ── Shell ───────────────────────────────────────────────────────────────────
 const TABS = [
   ["menu", "Меню и цены", true], ["sections", "Разделы", "owner"], ["stock", "Остатки и стоп-лист", false], ["intake", "Передачи кондитеров", true], ["promos", "Акции и рассылка", true],
-  ["addons", "Добавки", true], ["hours", "Часы работы", true], ["stats", "Статистика", "owner"],
+  ["discounts", "Скидки гостям", "owner"], ["addons", "Добавки", true], ["hours", "Часы работы", true], ["stats", "Статистика", "owner"],
 ];
 function render() {
   const root = document.getElementById("root");
@@ -266,7 +266,7 @@ function render() {
     : need === false || (need === true && isAdmin()) || (need === "owner" && S.role === "admin"));
   tabs.unshift(["shift", "Моя смена"]);
   if (!tabs.some(t => t[0] === S.tab)) S.tab = tabs[0][0];
-  const content = { shift: renderShift, menu: renderMenu, sections: renderSections, stock: renderStock, intake: renderPastryIntake, promos: renderPromos, addons: renderAddons, hours: renderHours, stats: renderStats }[S.tab];
+  const content = { shift: renderShift, menu: renderMenu, sections: renderSections, stock: renderStock, intake: renderPastryIntake, promos: renderPromos, discounts: renderGuestDiscount, addons: renderAddons, hours: renderHours, stats: renderStats }[S.tab];
   const body = S.catalogReady || (S.bundled && S.tab === "menu") || ["shift", "stats", "intake"].includes(S.tab) ? content()
     : S.catalogError ? '<p class="error">Каталог пока недоступен.</p><button class="btn line" data-act="catalog-retry">Повторить</button>'
     : '<p class="sub" role="status">Загружаем каталог…</p>';
@@ -353,7 +353,7 @@ function clearWorkspace() {
   S.structure = null;
   S.folders = {};
   S.promoPosts = [];
-  S.edit = S.addon = S.promo = S.audience = S.stats = null;
+  S.edit = S.addon = S.promo = S.audience = S.stats = S.discount = null;
   S.planned = S.recent = null;
   S.catalogReady = false;
   S.catalogError = false;
@@ -453,6 +453,7 @@ async function shiftDeviceId() {
 function leaveShift() {
   S.mode = "verify";
   S.tab = "shift";
+  S.discount = null;
   S.stockChange = null;
   S.pastryAct.report = S.writeoff.report = null;
   window.scrollTo(0, 0);
@@ -2001,10 +2002,130 @@ async function savePastryIntake(key, counting = false) {
   await loadPastryIntake();
 }
 
+// ── Personal discounts (owner only) ─────────────────────────────────────────
+function discountScopes() {
+  const scopes = [{ id: "all", title: "Всё меню" }];
+  for (const section of sections()) {
+    scopes.push({ id: "section:" + section.id, title: "Весь раздел «" + section.title + "»" });
+    for (const category of section.categories) if (category.id !== "new") {
+      scopes.push({ id: "cat:" + category.id, title: section.title + " → " + category.title });
+    }
+  }
+  return scopes;
+}
+
+function renderGuestDiscount() {
+  if (S.role !== "admin") return "";
+  const d = S.discount ||= { phone: "" };
+  const locked = d.busy ? " disabled" : "";
+  const scopes = discountScopes();
+  const summary = ({ percent, target }) => `<div class="discount-summary">
+    <strong>−${esc(percent)}%</strong><b>${esc(scopes.find(scope => scope.id === target)?.title || "Раздел или категория больше недоступны")}</b></div>`;
+  const phone = ("+" + d.number).replace(/^\+7(\d{3})(\d{3})(\d{2})(\d{2})$/, "+7 $1 $2-$3-$4");
+  const prompt = !d.current ? "Найдите гостя по номеру, с которым он зарегистрировался в DAD."
+    : d.pending ? "Проверьте номер гостя и условия скидки." : "У гостя может быть одна персональная скидка.";
+  const action = d.current?.percent ? "Изменить скидку" : "Назначить скидку";
+  return `<div class="guest-discount">
+    <h1>Скидки гостям</h1>
+    <p class="sub">${prompt}</p>
+    <div class="card">
+      ${!d.current ? `<form id="discount-lookup" autocomplete="off">
+        <label class="f" for="discount-phone">Телефон гостя</label>
+        <div class="row"><input class="field" id="discount-phone" type="tel" placeholder="+7 900 000-00-00" maxlength="32" value="${esc(d.phone)}" required${locked}>
+          <button class="btn"${locked}>${d.busy ? "Ищем…" : "Найти гостя"}</button></div></form>`
+      : `<div class="row discount-guest"><strong>${esc(phone)}</strong>
+          ${!d.pending ? '<button class="link" data-act="discount-reset">Другой номер</button>' : ""}</div>
+        ${d.pending ? `<h2>${d.pending.percent ? action : "Отменить скидку"}?</h2>
+          ${summary(d.pending.percent ? d.pending : d.current)}
+          <div class="row discount-actions"><button class="btn${d.pending.percent ? "" : " danger"}" data-act="discount-confirm"${locked}>
+            ${d.busy ? "Сохраняем…" : d.pending.percent ? "Подтвердить" : "Да, отменить скидку"}</button>
+            <button class="link" data-act="discount-back"${locked}>Назад</button></div>`
+        : `<div role="status">${d.current.percent ? `<p class="note">Действующая скидка</p>${summary(d.current)}` : "<p>Персональной скидки пока нет.</p>"}</div>
+          <form id="discount-edit">
+            <div class="discount-fields">
+              <div><label class="f" for="discount-percent">Скидка, %</label>
+                <input class="field" id="discount-percent" type="number" inputmode="numeric" min="1" max="90" step="1" placeholder="1–90" value="${esc(d.percent)}" required></div>
+              <div><label class="f" for="discount-target">На что действует</label>
+                <select class="field" id="discount-target" required><option value="">Выберите из меню</option>
+                  ${scopes.map(s => `<option value="${esc(s.id)}"${d.target === s.id ? " selected" : ""}>${esc(s.title)}</option>`).join("")}</select></div>
+            </div>
+            <div class="row discount-actions"><button class="btn">${action}</button>
+            ${d.current.percent ? '<button type="button" class="link warn" data-act="discount-revoke">Отменить скидку</button>' : ""}</div>
+          </form>`}`}
+      ${d.error ? `<p class="error" role="alert">${esc(d.error)}</p>` : ""}
+    </div>
+    <p class="note">Персональная скидка действует до отмены, в том числе на предзаказы. Скидки не суммируются. Если есть акция, к базовой цене позиции применяется самая выгодная скидка. Добавки и замена молока — по обычной цене.</p>
+  </div>`;
+}
+
+async function guestDiscountAction(action) {
+  const d = S.discount;
+  if (S.role !== "admin" || S.tab !== "discounts" || !d || d.busy || expireShift()) return;
+  d.error = "";
+  if (action === "discount-reset") { S.discount = null; render(); return document.getElementById("discount-phone")?.focus(); }
+  if (action === "discount-back") { d.pending = null; return render(); }
+  if (action === "discount-revoke" && d.current?.percent) {
+    d.pending = { percent: 0, target: "all" };
+    return render();
+  }
+  if (action === "discount-edit" && d.current && !d.pending) {
+    d.percent = val("discount-percent");
+    d.target = val("discount-target");
+    const percent = Number(d.percent);
+    if (!Number.isInteger(percent) || percent < 1 || percent > 90) d.error = "Укажите целое число от 1 до 90.";
+    else if (!discountScopes().some(s => s.id === d.target)) d.error = "Выберите всё меню, раздел или категорию.";
+    else d.pending = { percent, target: d.target };
+    return render();
+  }
+  const saving = action === "discount-confirm";
+  if (saving) {
+    if (!d.current || !d.pending) return;
+  } else {
+    if (action !== "discount-lookup" || d.current) return;
+    d.phone = val("discount-phone").trim();
+    let digits = d.phone.replace(/\D/g, "");
+    if (!d.phone.startsWith("+")) {
+      if (/^9\d{9}$/.test(digits)) digits = "7" + digits;
+      else if (/^8\d{10}$/.test(digits)) digits = "7" + digits.slice(1);
+    }
+    if (!/^\+?[\d\s()-]+$/.test(d.phone) || !/^[1-9]\d{9,14}$/.test(digits) || (digits.startsWith("7") && digits.length !== 11)) {
+      d.error = "Проверьте номер телефона. Например, +7 900 000-00-00.";
+      return render();
+    }
+    d.number = digits;
+  }
+  d.busy = true;
+  render();
+  try {
+    const phone = /^(8\d{10}|9\d{9})$/.test(d.number) ? "+" + d.number : d.number;
+    const current = saving
+      ? await timedRpc("set_guest_discount", { p_phone: phone, p_percent: d.pending.percent, p_target: d.pending.target })
+      : await timedRpc("owner_guest_discount", { p_phone: phone });
+    if (S.discount !== d || S.role !== "admin") return;
+    if (current?.error) throw new Error(current.error);
+    d.current = current;
+    d.percent = current.percent ?? "";
+    d.target = current.target ?? "";
+    d.pending = null;
+    if (saving) toast(current.percent ? "Скидка сохранена" : "Скидка отменена");
+  } catch (error) {
+    if (/guest_not_found/.test(error.message)) {
+      d.pending = d.current = null;
+      d.error = "Гость с этим номером не зарегистрирован в DAD.";
+    } else if (/bad_phone/.test(error.message)) d.error = "Проверьте номер телефона.";
+    else if (/bad_target|invalid_target/.test(error.message)) d.error = "Раздел или категория недоступны. Обновите меню и выберите заново.";
+    else d.error = error.name === "AbortError" ? "Сервер не ответил. Проверьте скидку по номеру ещё раз." : problem(error);
+  } finally {
+    d.busy = false;
+    if (S.discount === d && S.role === "admin") render();
+  }
+}
+
 // ── Promotions and messages ─────────────────────────────────────────────────
 function promoHours(p) {
   const s = (x) => x.slice(0, 5).replace(/^0/, "");
-  return p.start_time.startsWith("00:00") ? (p.end_time ? "до " + s(p.end_time) : "весь день") : p.end_time ? `${s(p.start_time)}–${s(p.end_time)}` : "с " + s(p.start_time);
+  if (!p.end_time) return p.start_time.startsWith("00:00") ? "до закрытия" : `с ${s(p.start_time)} до закрытия`;
+  return p.start_time.startsWith("00:00") ? "до " + s(p.end_time) : `${s(p.start_time)}–${s(p.end_time)}`;
 }
 function promoDays(p) {
   const d = [...p.days].sort();
@@ -2012,27 +2133,42 @@ function promoDays(p) {
 }
 function targetsText(targets) {
   const names = targets.map(t => {
-    const id = t.replace(/^-?(cat|item):/, "");
+    const id = t.replace(/^-?(section|cat|item):/, "");
+    if (t.startsWith("section:")) return sections().find(s => s.id === id)?.title || "Скрытый раздел";
     if (t.startsWith("cat:")) return sections().flatMap(s => s.categories).find(c => c.id === id)?.title;
     const n = catalog().find(r => r.item.id === id)?.item.name.ru;
     return t.startsWith("-") ? n && "кроме " + n : n;
   }).filter(Boolean);
   return names.join(", ") || "ничего не выбрано";
 }
-/** Category chips; under a chosen category its items can be left out; or single items picked. */
+/** Promos can cover a section. Add-ons stay within their designated section. */
 function targetPicker(targets, onlySection) {
-  return sections().filter(s => !onlySection || s.id === onlySection).map(s => `<div style="margin-top:10px"><div class="small muted" style="font-weight:800">${esc(s.title)}</div>
+  const rows = catalog();
+  return sections().filter(s => !onlySection || s.id === onlySection).map(s => {
+    const entire = !onlySection && targets.includes("section:" + s.id);
+    return `<div style="margin-top:10px">${onlySection ? `<div class="small muted" style="font-weight:800">${esc(s.title)}</div>`
+      : `<button class="chip promo-section ${entire ? "on" : ""}" data-target="section:${esc(s.id)}" aria-pressed="${entire}">${esc(s.title)} — весь раздел</button>`}
     ${s.categories.filter(c => c.id !== "new").map(c => {
-      const whole = targets.includes("cat:" + c.id), items = catalog().filter(r => r.section === s.id && r.category === c.id && !r.item.hidden);
+      const whole = entire || targets.includes("cat:" + c.id), items = rows.filter(r => r.section === s.id && r.category === c.id && !r.item.hidden);
       const open = whole || items.some(r => targets.includes("item:" + r.item.id)) || S.expanded?.has(c.id);
-      return `<div style="margin:6px 0"><button class="chip ${whole ? "on" : ""}" data-target="cat:${esc(c.id)}">${esc(c.title)} — всё</button>
+      return `<div style="margin:6px 0">${entire ? `<b class="small">${esc(c.title)}</b>` : `<button class="chip ${whole ? "on" : ""}" data-target="cat:${esc(c.id)}">${esc(c.title)} — всё</button>`}
         ${open ? `<div class="chips" style="margin:6px 0 0 14px">${items.map(r => whole
           ? `<button class="chip ${targets.includes("-item:" + r.item.id) ? "off" : "on"}" data-target="-item:${esc(r.item.id)}">${esc(r.item.name.ru)}</button>`
           : `<button class="chip ${targets.includes("item:" + r.item.id) ? "on" : ""}" data-target="item:${esc(r.item.id)}">${esc(r.item.name.ru)}</button>`).join("")}</div>`
           : `<button class="link small" data-expand="${esc(c.id)}">отдельные…</button>`}</div>`;
-    }).join("")}</div>`).join("");
+    }).join("")}</div>`;
+  }).join("");
 }
 function toggleTarget(list, t) {
+  if (t.startsWith("section:")) {
+    const id = t.slice(8), section = S.structure.sections.find(s => s.id === id);
+    const nested = new Set(section.categories.map(c => "cat:" + c.id));
+    for (const row of catalog()) if (row.section === id) {
+      nested.add("item:" + row.item.id);
+      nested.add("-item:" + row.item.id);
+    }
+    list = list.filter(x => !nested.has(x));
+  }
   if (t.startsWith("cat:")) {
     const id = t.slice(4), items = catalog().filter(r => r.category === id).map(r => r.item.id);
     list = list.filter(x => !items.some(i => x === "item:" + i || x === "-item:" + i));
@@ -2213,7 +2349,7 @@ function renderPromoEditor() {
     <label class="f">Дни</label><div class="chips">${DAYS.map((d, i) => `<button class="chip ${p.days.includes(i + 1) ? "on" : ""}" data-day="${i + 1}">${d}</button>`).join("")}</div>
     <label class="f">Последний день (необязательно)</label><input class="field" id="p-until" type="date" value="${v("p-until", p.until_date)}" style="max-width:200px">
     <p class="note">Скидка действует на заказы, сделанные в это время, и на предзаказ к этому же времени сегодня.</p>
-    <h2>На что</h2>${targetPicker(p.targets)}
+    <h2>На что</h2><p class="note">Выберите раздел целиком, категории или отдельные позиции. Чтобы исключить позицию из выбранного раздела или категории, нажмите на неё.</p>${targetPicker(p.targets)}
     <h2>Сообщение гостям</h2><p class="note">Необязательно. Придёт подписчикам в Telegram и пушем в приложении ровно в момент начала акции, раз в день.</p>
     <textarea class="field" id="p-announce" placeholder="С 20:00 −30% на десерты 🍰">${v("p-announce", p.announce)}</textarea>
     <div style="margin-top:10px"><button class="chip ${p.active ? "on" : ""}" data-act="promo-active">Акция включена</button></div>
@@ -2457,6 +2593,10 @@ document.addEventListener("keydown", (ev) => {
   S.edit = S.promo = S.addon = null; render();
 });
 document.addEventListener("submit", async (ev) => {
+  if (["discount-lookup", "discount-edit"].includes(ev.target.id)) {
+    ev.preventDefault();
+    return guestDiscountAction(ev.target.id);
+  }
   if (ev.target.id !== "login") return;
   ev.preventDefault();
   // The password is read before the form is drawn again (the redraw empties the field).
@@ -2479,6 +2619,11 @@ document.addEventListener("submit", async (ev) => {
   }
 });
 document.addEventListener("input", (ev) => {
+  if (S.discount && S.role === "admin" && S.tab === "discounts") {
+    if (ev.target.id === "discount-phone") S.discount.phone = ev.target.value;
+    if (ev.target.id === "discount-percent") S.discount.percent = ev.target.value;
+    if (ev.target.id === "discount-target") S.discount.target = ev.target.value;
+  }
   if (ev.target.id === "e-weight" && S.edit?.unit === "cut") {
     for (const field of document.querySelectorAll("[data-cut-weight]")) {
       field.placeholder = sliceWeight(ev.target.value, field.dataset.cutWeight) ?? "";
@@ -2624,7 +2769,9 @@ document.addEventListener("click", async (ev) => {
   if (d.folder) return folderAction(d.folder, d.id);
   if (d.historyDays) return selectPastryHistoryDays(d.historyDays);
   if (d.stockChange) return openStockChange(d.stockChange, d.action);
-  if (d.tab) { S.tab = d.tab; if (S.tab !== "shift") store.set("adminTab", d.tab); S.query = ""; S.stockChange = null; render();
+  if (d.act?.startsWith("discount-")) return guestDiscountAction(d.act);
+  if (d.tab) { S.tab = d.tab; if (S.tab !== "discounts") S.discount = null;
+    if (S.tab !== "shift") store.set("adminTab", d.tab); S.query = ""; S.stockChange = null; render();
     if (d.tab === "shift") void updateShift();
     if (d.tab === "stats" && S.role === "admin") { if (!S.stats) void loadStats(); void loadStaffHours(); }
     if (d.tab === "promos") loadAudience();

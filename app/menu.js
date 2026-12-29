@@ -92,7 +92,7 @@ const S = {
   session: store.get("session", null), myRef: store.get("myRef", null),
   guestMode: window.DADWeb.consumeMode("guest"), roleChecked: false,
   myOrder: null, history: [], item: null, pay: null,
-  checkout: { name: store.get("name", ""), comment: "", later: false, day: 0, slot: null,
+  checkout: { comment: "", later: false, day: 0, slot: null,
     fulfillment: "pickup", address: store.get("deliveryAddress", null) || migrateDeliveryAddress(store.get("address", "")),
     payment: store.get("payment", "card") === "cash" ? "cash" : "card", sbpEarlyAccess: false, prepayRequired: false, busy: false, error: null },
   account: { mode: "signin", phone: "", name: "", busy: false, error: null, attempt: null },
@@ -255,11 +255,14 @@ async function api(path, options) {
 const rpc = (name, args, token, signal) => api("/rest/v1/rpc/" + name, { method: "POST", body: args, token, signal });
 
 const sessionManager = createSessionManager(S, {
-  onReplace() {
+  onReplace(session) {
+    S.discount = null;
+    if (session) queueMicrotask(() => refreshDiscount());
     avatar?.reset();
     S.role = null;
     S.guestMode = S.roleChecked = false;
     S.history = [];
+    if (S.tab === "history") S.tab = "account";
     S.profileEdit = null;
     S.account.openIn = null;
     S.showHistory = S.olderBusy = S.olderEnd = false;
@@ -843,22 +846,84 @@ function orderLines() {
       addons: addonsOf(l).map(a => ({ id: a.id, name: a.name, price: a.price })) };
   }).filter(Boolean);
 }
-// ── Promotions («−30% на десерты с 20:00») — the server applies the same rule (promo_for in setup.sql) ──
-const promoOn = (p, l) => p.active && p.days.includes((l.getUTCDay() + 6) % 7 + 1) && minuteOf(l) >= mins(p.start_time)
-  && (p.end_time == null || minuteOf(l) < mins(p.end_time)) && (!p.until_date || l.toISOString().slice(0, 10) <= p.until_date);
-function promoFor(item) {
-  const now = local(), cat = itemCategory(item.id);
-  const best = S.promos.filter(p => promoOn(p, now) && !p.targets.includes("-item:" + item.id)
-    && (p.targets.includes("item:" + item.id) || p.targets.includes("cat:" + cat))).sort((a, b) => b.percent - a.percent)[0];
-  if (!best) return null;
-  // A pre-order picked at checkout: only when the promotion is on then too, the same day.
-  const c = S.checkout, at = S.tab === "order" && (isDeliveryCheckout(c) || hasCakePreorder() || c.later || !isOpen()) && c.slot ? new Date(c.slot) : null;
-  return !at || (at.toISOString().slice(0, 10) === now.toISOString().slice(0, 10) && promoOn(best, at)) ? best : null;
+// Personal prices are only kept for the current signed-in account, never in shared catalog storage.
+let discountRequest = 0;
+const ownerOrder = () => Boolean(S.session && S.discount?.owner && S.role === "admin" && S.guestMode);
+const personalCheckout = () => Boolean(guestPhone() || ownerOrder());
+const checkoutName = () => S.session?.name?.trim() || (ownerOrder() ? "Владелец" : "Гость");
+async function refreshDiscount(checkout = false) {
+  if (!S.session) return;
+  const generation = sessionManager.generation, seq = ++discountRequest;
+  try {
+    const access = await token();
+    if (generation !== sessionManager.generation || seq !== discountRequest) return;
+    if (!access) throw new Error();
+    const row = await boundedRequest(signal => rpc("my_discount", {}, access, signal));
+    if (generation !== sessionManager.generation || seq !== discountRequest) return;
+    const discount = row?.owner === true && row.percent === 100 && row.target === "all"
+      ? { personal: true, owner: true, percent: 100, target: "all" }
+      : Number.isInteger(row?.percent) && row.percent > 0 && row.percent <= 90 && typeof row.target === "string"
+      ? { personal: true, percent: row.percent, target: row.target } : null;
+    if (S.discount?.percent === discount?.percent && S.discount?.target === discount?.target) return;
+    S.discount = discount;
+    if (!checkout && S.bundled) render();
+  } catch (error) {
+    if (checkout && generation === sessionManager.generation) throw Object.assign(new Error(), { code: "auth_unavailable" });
+  }
 }
-const promoTitle = (p) => S.lang !== "ru" && p.title_en ? p.title_en : p.title;
+
+const promoOn = (p, l) => p.active && p.days.includes((l.getUTCDay() + 6) % 7 + 1) && minuteOf(l) >= mins(p.start_time)
+  && (p.id !== "dad-desserts-evening" || isOpen(l))
+  && (p.end_time == null ? isOpen(l) : minuteOf(l) < mins(p.end_time)) && (!p.until_date || l.toISOString().slice(0, 10) <= p.until_date);
+const canOrderNow = c => !isDeliveryCheckout(c) && !hasCakePreorder() && isOpen();
+const preorderCart = () => S.checkout.later || !canOrderNow(S.checkout);
+function promoFor(item, inCart = false) {
+  const now = local(), cat = "cat:" + itemCategory(item.id), section = "section:" + itemSections.get(item);
+  const personal = inCart && personalCheckout() && S.discount && (!S.discount.owner || ownerOrder()) && ["all", cat, section].includes(S.discount.target) ? S.discount : null;
+  if (inCart && preorderCart()) return personal;
+  const best = S.promos.filter(p => promoOn(p, now) && !p.targets.includes("-item:" + item.id)
+    && (p.targets.includes("item:" + item.id) || p.targets.includes(cat) || p.targets.includes(section)))
+    .sort((a, b) => b.percent - a.percent || String(a.created_at).localeCompare(String(b.created_at)) || a.id.localeCompare(b.id))[0];
+  return !best || personal?.percent >= best.percent ? personal : best;
+}
+const promoTitle = p => p.personal ? t("Ваша скидка", "Your discount", "专属折扣")
+  : S.lang === "zh" && p.id === "dad-desserts-evening" ? "晚间甜点优惠" : S.lang !== "ru" && p.title_en ? p.title_en : p.title;
+function discountScope(target) {
+  if (target === "all") return t("На всё меню", "Entire menu", "全部菜单");
+  const [kind, id] = target.split(":");
+  const sections = S.structure?.sections || S.bundled?.sections || [];
+  const group = (kind === "section" ? sections : sections.flatMap(s => s.categories)).find(g => g.id === id);
+  return L(group?.title) || t("Выбранные позиции", "Selected items", "指定商品");
+}
 function promoHours(p) {
   const from = shortTime(p.start_time.slice(0, 5)), to = p.end_time && shortTime(p.end_time.slice(0, 5));
-  return p.start_time.startsWith("00:00") ? (to ? t("до ", "until ") + to : t("весь день", "all day")) : to ? `${from}–${to}` : t("с ", "from ") + from;
+  return p.start_time.startsWith("00:00") ? (to ? t("до ", "until ", "至 ") + to : t("весь день", "all day", "全天"))
+    : to ? `${from}–${to}` : t("с ", "from ", "从 ") + from + t(" до закрытия", " until closing", " 至打烊");
+}
+function loyaltyCard(inCart = false) {
+  const p = S.discount;
+  if (!p || !personalCheckout() || (p.owner && !ownerOrder())) return "";
+  const note = p.owner ? t("На все позиции, добавки и предзаказы. Оплата не требуется.",
+    "All items, add-ons and pre-orders are covered. No payment needed.", "所有商品、加料和预订均免费，无需付款。")
+    : t("Действует и на предзаказы. Для каждой позиции выберем самую выгодную скидку. Доплаты за молоко и добавки считаются отдельно.",
+      "Valid for pre-orders too. We apply the best discount per item. Milk surcharges and add-ons are excluded.", "预订也可享受专属折扣。购物车会为每件商品选择最优惠的折扣，换奶和加料不参与折扣。");
+  return `<section class="loyalty"><strong>${promoTitle(p)} ${p.percent}%</strong>
+    <span>${esc(discountScope(p.target))}</span>
+    ${inCart && !p.owner ? "" : `<small>${note}</small>`}</section>`;
+}
+function cartSavings() {
+  const savings = new Map();
+  for (const l of S.cart) {
+    const r = resolve(l), offer = r && promoFor(r.item, true);
+    if (!offer) continue;
+    const base = basePrice(r.item, r.v, l.flavor);
+    if (base == null) continue;
+    const original = fullSortPrice(r.item, r.v, l.flavor) + addonsOf(l).reduce((sum, a) => sum + a.price, 0);
+    const amount = (original - unitPrice(l, r)) * l.quantity;
+    const label = promoTitle(offer) + " · " + offer.percent + "%";
+    if (amount) savings.set(label, (savings.get(label) || 0) + amount);
+  }
+  return [...savings].map(([label, amount]) => `<div class="saving"><span>${esc(label)}</span><b>−${price(amount)}</b></div>`).join("");
 }
 
 // ── What is left on the counter: pieces, or 1/24 of a whole for desserts by the slice (1/8 = 3, 1/4 = 6) ──
@@ -890,7 +955,7 @@ const milkExtra = (v, item) => item && altPrice(item, v) != null ? 0 : milkExtra
 const basePrice = (item, v, flavor) => isCakePreorder(v) ? cakePreorderPrice(item.id, v, flavor)
   : altPrice(item, v) ?? (flavor && S.prices[item.id + ":" + flavor]?.[v.amount]) ?? itemPrice(item, v);
 const fullSortPrice = (item, v, flavor) => { const p = basePrice(item, v, flavor); return p == null ? null : p + milkExtra(v, item); };
-const sortPrice = (item, v, flavor) => { const p = basePrice(item, v, flavor), pr = p != null && promoFor(item); return p == null ? null : (pr ? Math.round(p * (100 - pr.percent) / 100) : p) + milkExtra(v, item); };
+const sortPrice = (item, v, flavor, inCart = false) => { const p = basePrice(item, v, flavor), pr = p != null && (inCart || !isCakePreorder(v)) && promoFor(item, inCart); return p == null ? null : (pr ? Math.round(p * (100 - pr.percent) / 100) : p) + milkExtra(v, item); };
 /** How much more this milk costs than the regular one for the size shown («+60 ₽» on the chip). */
 function milkDiff(item, amount, milk) {
   if (!milk || milk === "regular") return 0;
@@ -898,7 +963,7 @@ function milkDiff(item, amount, milk) {
   const a = v && sortPrice(item, v, null), b = reg && sortPrice(item, reg, null);
   return a != null && b != null ? a - b : 0;
 }
-function unitPrice(l, r = resolve(l)) { const p = r && sortPrice(r.item, r.v, l.flavor); return p == null ? null : p + addonsOf(l).reduce((s, a) => s + a.price, 0); }
+function unitPrice(l, r = resolve(l)) { const p = r && sortPrice(r.item, r.v, l.flavor, true); return p == null ? null : ownerOrder() ? 0 : p + addonsOf(l).reduce((s, a) => s + a.price, 0); }
 const cartTotal = () => { const ls = orderLines(); return ls.length && !S.cart.some(l => (S.structure || requiresFlavor(l.id) || l.id.startsWith("copy-")) && !resolve(l)) && ls.every(l => l.price != null) ? ls.reduce((a, l) => a + l.price * l.quantity, 0) : null; };
 /** The cart before promotions, when there is a discount in it. */
 function cartFullTotal() {
@@ -950,7 +1015,7 @@ function refreshMyOrders() {
   return promise;
 }
 async function loadOlderOrders() {
-  if (!guestPhone() || S.olderBusy || S.olderEnd) return;
+  if (!personalCheckout() || S.olderBusy || S.olderEnd) return;
   const generation = sessionManager.generation;
   const last = S.olderOrders.at(-1) || S.history.at(-1);
   if (!last) return;
@@ -1281,7 +1346,9 @@ function menuPrice(item, v, ok) {
   const bySize = !from && new Set(sizePrices).size > 1;
   const p = from ? Math.min(...sortPrices) : bySize ? Math.min(...sizePrices) : sortPrice(item, v, null);
   const promo = ok && p != null ? promoFor(item) : null;
-  const fullP = promo ? (from ? Math.min(...(item.flavors || []).map(f => fullSortPrice(item, v, f.id)).filter(x => x != null)) : fullSortPrice(item, v, null)) : null;
+  const fullP = !promo ? null : from ? Math.min(...item.flavors.map(f => fullSortPrice(item, v, f.id)).filter(x => x != null))
+    : bySize ? Math.min(...item.variants.filter(x => (x.milk || "regular") === "regular").map(x => fullSortPrice(item, x, null)).filter(x => x != null))
+    : fullSortPrice(item, v, null);
   return { p, promo, fullP, from: from || bySize };
 }
 
@@ -1362,7 +1429,11 @@ function itemRow(item) {
   const action = favorite ? favoriteToggle(item) : line ? quantityControls(line, count) : !ok ? "" :
     `<button class="quick-add" data-quick-add="${esc(item.id)}" aria-label="${t("Добавить в корзину", "Add to cart", "加入购物车")} · ${esc(L(item.name))}">+</button>`;
   const fresh = S.freshItems.includes(item);
-  const cost = `${p != null ? `<span class="price ${promo ? "promo" : ""}">${promo ? `<span class="pct">−${promo.percent}%</span><s>${price(fullP)}</s>` : ""}${priceLabel(p, from)}${wp != null ? `<small>${t("целиком", "whole")} ${price(wp)}</small>` : ""}</span>` : ""}`;
+  const wholePrice = wp == null ? "" : `<small>${t("целиком", "whole", "整份")} ${price(wp)}</small>`;
+  const cost = p == null ? "" : promo
+    ? `<span class="price promo"><span class="offer-prices"><s>${price(fullP)}</s>${priceLabel(p, from)}</span>
+        <span class="offer-note"><span class="pct">−${promo.percent}%</span>${wholePrice}</span></span>`
+    : `<span class="price">${priceLabel(p, from)}${wholePrice}</span>`;
   return `<div class="dish-row${line ? " counted" : ""}"><button class="row ${ok ? "" : "off"}" data-item="${esc(item.id)}">${thumb(item.id, true)}
     <div class="row-content"><div class="info">${fresh ? `<span class="badge">${newLabel()}</span>` : ""}<span class="name word-label">${productText(L(item.name))}</span>
       ${meta ? `<span class="meta word-label">${productText(meta)}</span>` : ""}
@@ -1372,6 +1443,12 @@ function itemRow(item) {
 function topBar(right = "") {
   const home = S.tab === "menu";
   const previous = S.navigation.at(-1)?.tab || "menu";
+  if (["account", "order", "history"].includes(S.tab)) {
+    return `<header class="top page-nav"><button class="back" aria-label="${t("Назад", "Back", "返回")}" data-tab="${previous}" data-back="true">
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+      <span>Dreams and Dreamers</span>${right || (S.tab === "account" ? menuShortcuts() : "")}</header>
+      ${S.tab === "order" ? activeOrderShortcut() : ""}`;
+  }
   const back = home ? "" : `<button class="back" data-tab="${previous}" data-back="true">← ${t("Назад", "Back", "返回")}</button>`;
   return `<div class="top${home ? " home shortcuts" : ""}">${back}${right || menuShortcuts()}</div>${S.tab === "account" ? "" : activeOrderShortcut()}`;
 }
@@ -1633,7 +1710,7 @@ function renderItem() {
   const offered = addonsFor(item);
   const inlineExtras = offered.some(kitchenExtra);
   const chosenExtra = offered.filter(a => (st.addons || []).includes(a.id)).reduce((s, a) => s + a.price, 0);
-  const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) ? promoFor(item) : null;
+  const enough = fits(item, v, st.flavor, st.qty), promo = itemAvailable(item) && !isCakePreorder(v) ? promoFor(item) : null;
   const isAvailable = available(item.id, st.flavor, v) && (!requiresFlavor(item.id) || itemAvailable(item));
   const p = sortPrice(item, v, st.flavor) == null ? null : sortPrice(item, v, st.flavor) + chosenExtra;
   const temperature = drinkTemperature(item.id, st);
@@ -1862,10 +1939,6 @@ async function saveProfileEdit() {
     if (user?.id !== id) throw new Error("account_changed");
     if (!changingPassword) {
       const updated = user.user_metadata?.name || name;
-      if (!S.checkout.name || S.checkout.name === S.session.name) {
-        S.checkout.name = updated;
-        store.set("name", updated);
-      }
       saveSession({ ...S.session, name: updated }, { rotated: true });
     }
     S.profileEdit = null;
@@ -1889,25 +1962,28 @@ document.addEventListener("submit", event => {
 
 function renderAccount() {
   const header = `<div class="page">${topBar()}<h1>${t("Профиль", "Profile", "个人资料")}</h1>`;
+  const documents = `${privacyLink()}<a class="note" style="display:block;margin:12px 0;color:inherit" href="../terms.html" target="_blank" rel="noopener">${t("Условия заказа и контакты", "Ordering terms and contacts", "订购条款和联系方式")}</a>`;
   const preferences = activeOrderShortcut() + menuPreferences() + notificationSettings() + `<section class="cafe-contact">
     <h2 class="label">${t("Контакты кофейни", "Café contacts", "咖啡馆联系方式")}</h2>
     <p id="menu-hours" class="status ${isOpen() ? "" : "closed"}">${hoursStatus()}</p>
     <p class="status">${cafeLinks()}</p></section>`;
-  if (!S.session) return `${header}${accountEntry()}${preferences}${privacyLink()}</div>`;
+  if (!S.session) return `${header}${accountEntry()}${preferences}${documents}</div>`;
   const phone = guestPhone();
-  const recentIds = new Set(S.history.map(o => o.id));
-  const orders = S.showHistory ? [...S.history, ...S.olderOrders.filter(o => !recentIds.has(o.id))] : S.history.slice(0, 3);
+  const history = personalCheckout() ? `<button class="row history-link" data-tab="history">${t("Мои заказы", "My orders", "我的订单")}<span aria-hidden="true">›</span></button>` : "";
   const mode = S.role ? `<button class="btn line" data-act="switch-mode">${t("Сменить режим", "Switch mode", "切换模式")}</button>` : "";
-  const profile = `${header}${phone && avatar?.row() || ""}
+  return `${header}${phone && avatar?.row() || ""}
     <div class="table" style="margin-top:16px">
       <div><span>${phone ? t("Телефон", "Phone", "电话") : t("Логин", "Login", "用户名")}</span>
         <b>${esc(phone ? phoneText(phone) : S.session.email?.split("@")[0])}</b></div>
       <div><span>${t("Имя", "Name", "姓名")}</span><b>${esc(S.session.name || "—")}</b></div></div>
-    ${profileEditor()}${mode}${preferences}
-    ${privacyLink()}<button class="link warn" data-act="signout">${t("Выйти", "Sign out", "退出登录")}</button>`;
-  if (!phone) return profile + "</div>";
-  return `${profile}
-    <div class="heading"><h2>${t("Мои заказы", "My orders")}</h2></div>
+    ${loyaltyCard()}${history}${profileEditor()}${mode}${preferences}
+    ${documents}<button class="link warn" data-act="signout">${t("Выйти", "Sign out", "退出登录")}</button></div>`;
+}
+
+function renderHistory() {
+  const recentIds = new Set(S.history.map(o => o.id));
+  const orders = S.showHistory ? [...S.history, ...S.olderOrders.filter(o => !recentIds.has(o.id))] : S.history.slice(0, 3);
+  return `<div class="page">${topBar()}<h1>${t("Мои заказы", "My orders", "我的订单")}</h1>${activeOrderShortcut()}
     ${orders.length ? orders.map(o => {
       const when = local(new Date(o.pickup_at || o.created_at));
       const bad = FINISHED.includes(o.status) && o.status !== "done";
@@ -2062,7 +2138,12 @@ function renderCart() {
     <div class="empty stack"><b>${t("Заказ пуст", "Your order is empty", "订单为空")}</b>
       ${goToMenu()}
       ${favoriteItems().length ? `<button class="btn" data-tab="favorites">${t("Выбрать из избранного", "Choose from favorites", "从收藏中选择")}</button>` : ""}</div></div>`;
-  const total = cartTotal();
+  const pre = preorderCart(), total = cartTotal(), full = cartFullTotal();
+  const savings = cartSavings();
+  const preNote = pre ? `<p class="preorder-note" role="status">${savings
+    ? t("На предзаказы акции не действуют. Персональная скидка учтена.",
+        "Promotions exclude pre-orders. Your personal discount has been applied.", "预订不参加促销活动。已应用专属折扣。")
+    : t("На предзаказы акции не действуют.", "Promotions don’t apply to pre-orders.", "预订不参加促销活动。")}</p>` : "";
   const over = overStock();
   const lines = S.cart.map((l, i) => {
     const r = resolve(l);
@@ -2079,7 +2160,7 @@ function renderCart() {
       <span class="out">${diameterText(l.amount)} · ${t("Размер недоступен", "Size unavailable")}</span></div>
       <button class="link" data-remove-diameter="${i}">${t("Убрать", "Remove")}</button></div>` : "";
     const f = r.item.flavors?.find(f => f.id === l.flavor);
-    const p = unitPrice(l, r), extras = addonsOf(l);
+    const p = unitPrice(l, r), extras = addonsOf(l), discount = promoFor(r.item, true);
     const preparation = drinkSummary(l);
     const portion = portionLabel(r.v, f ?? r.v, excludedComponents(r.v, l));
     const details = [isCakePreorder(r.v) ? portion + t(" · предзаказ", " · pre-order") : r.v.unit === "pc" && !servingGrams(r.v, f) ? null : portion, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
@@ -2093,21 +2174,21 @@ function renderCart() {
       ${missingKitchenAddon(l) ? `<span class="out">${t("Добавка недоступна. Удалите блюдо и выберите добавки заново.", "An extra is unavailable. Remove this dish and choose again.", "配菜已售罄，请移除此菜品并重新选择。")}</span>` : ""}
       ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
       ${ok ? (over.has(lineKey(l)) ? `<span class="out">${t("Уменьшите количество", "Reduce quantity")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}
-      <span class="line-cost">${p != null && l.quantity > 1 ? `<span>${price(p)} × ${l.quantity}</span>` : ""}
+      <span class="line-cost">${discount && p != null ? `<span class="pct">−${discount.percent}%</span>` : ""}${p != null && l.quantity > 1 ? `<span>${price(p)} × ${l.quantity}</span>` : ""}
         <b class="price">${p == null ? "—" : price(p * l.quantity)}</b></span></span></button>
       <div class="qty"><button data-dec="${i}" aria-label="${t("Уменьшить", "Decrease", "减少")} · ${esc(L(r.item.name))}">−</button><span>${l.quantity}</span><button data-inc="${i}" aria-label="${t("Увеличить", "Increase", "增加")} · ${esc(L(r.item.name))}">+</button></div></div>`;
   }).join("");
   const nutrition = cartNutrition();
   const hasKitchenExtras = S.cart.some(l => addonsOf(l).some(kitchenExtra));
   const nutritionText = nutrition ? `<p class="note">${hasKitchenExtras ? t("КБЖУ без добавок", "Nutrition excluding extras", "不含配菜的营养成分") : t("КБЖУ заказа", "Order nutrition")}${nutrition.incomplete ? t(" (частично)", " (partial)") : ""} · ${nutrition.estimate ? "≈ " : ""}${esc(kbju(nutrition.total))}</p>` : "";
-  return `<div class="page">${topBar(`<button class="link warn" data-act="empty">${t("Очистить", "Clear")}</button>`)}<h1>${t("Мой заказ", "My order")}</h1>
-    ${renderFulfillment()}${cards}${lines}${nutritionText}<div class="total"><span>${t("К оплате", "To pay")}</span><b>${cartFullTotal() != null ? `<s class="muted" style="font-size:.7em">${price(cartFullTotal())}</s>` : ""}<span>${total != null ? price(total) : "—"}</span></b></div>${renderCheckout()}</div>`;
+  return `<div class="page">${topBar(`<button class="link" data-act="empty">${t("Очистить", "Clear")}</button>`)}<h1>${t("Мой заказ", "My order")}</h1>
+    ${renderFulfillment()}${cards}${loyaltyCard(true)}${lines}${nutritionText}${savings}${preNote}<div class="total" data-cart-total="${total}"><span>${t("К оплате", "To pay")}</span><b>${full != null ? `<s class="muted" style="font-size:.7em">${price(full)}</s>` : ""}<span>${total != null ? price(total) : "—"}</span></b></div>${renderCheckout()}</div>`;
 }
 
 function checkoutSchedule(c) {
   const delivery = isDeliveryCheckout(c);
   const cakePreorder = hasCakePreorder();
-  const asap = !delivery && !cakePreorder && isOpen();
+  const asap = canOrderNow(c);
   const pre = c.later || !asap;
   const days = cakePreorder ? CAKE_PREORDER_DAYS : delivery ? DELIVERY_DAYS : PREORDER_DAYS;
   const all = pre ? slots(days, cakePreorder ? CAKE_PREORDER_LEAD_MINUTES : PREORDER_LEAD_MINUTES) : [];
@@ -2147,15 +2228,15 @@ function renderCheckout() {
   const paused = S.paused ? `<p class="note warn">${delivery
     ? t("Доставка временно недоступна. Приём заказов на паузе.", "Delivery is temporarily unavailable while orders are paused.")
     : t("Приём заказов временно приостановлен.", "Orders are temporarily paused.")}</p>` : "";
-  if (S.session && !guestPhone()) return heading + paused + `<p>${t("Для заказа нужен аккаунт с номером телефона.", "Use an account with a phone number to order.", "请使用绑定电话号码的账户下单。")}</p>
+  if (S.session && !personalCheckout()) return heading + paused + `<p>${t("Для заказа нужен аккаунт с номером телефона.", "Use an account with a phone number to order.", "请使用绑定电话号码的账户下单。")}</p>
     <button class="btn line" data-act="signout">${t("Выйти", "Sign out", "退出登录")}</button>`;
-  if (!guestPhone()) return heading + paused + `${delivery && !S.paused
+  if (!personalCheckout()) return heading + paused + `${delivery && !S.paused
     ? `<p class="note">${t("После входа укажите адрес и время. Когда заказ будет готов, бариста согласует стоимость доставки.", "Sign in to enter the address and time. Once the order is ready, a barista will confirm the delivery fee.")}</p>`
     : ""}
     ${accountEntry()}`;
   if (S.paused) return heading + paused;
   const { asap, pre, all, day, slot, cakePreorder } = checkoutSchedule(c);
-  const byQr = usesQrPayment(c);
+  const byQr = !ownerOrder() && usesQrPayment(c);
   const address = delivery ? deliveryAddressText(c.address) : "";
   const preparationChanged = S.cart.some(l => cartPreparationChanged(l, resolve(l)?.v));
   const blocked = S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0;
@@ -2167,12 +2248,8 @@ function renderCheckout() {
       : t("Для заказа с нулевой суммой выберите оплату на кассе.", "Choose payment at the counter for an order with a zero total."))
     : pre && !all.length ? t("Нет свободного времени для предзаказа.", "No pre-order times available.")
     : deliveryAddressTooLong(address) ? t("Сократите адрес и детали доставки до 200 символов.", "Shorten the address and delivery details to 200 characters.") : null;
-  const ok = !reason && c.name.trim() && (!pre || slot) && (!delivery || address);
+  const ok = !reason && (!pre || slot) && (!delivery || address);
   return `${heading}<div class="stack" style="margin-top:12px">
-    <a class="note" href="../terms.html" target="_blank" rel="noopener">${t("Условия заказа и контакты", "Ordering terms and contacts", "订购条款和联系方式")}</a>
-    ${privacyLink()}
-    <input class="field" id="c-name" placeholder="${t("Ваше имя", "Your name")}" value="${esc(c.name)}">
-    <div class="note">${t("Телефон", "Phone")}: ${esc(phoneText(guestPhone()))} · ${t("бариста позвонит, если с заказом что-то не так", "the barista calls if something is wrong")}</div>
     <textarea class="field" id="c-comment" rows="2" placeholder="${t("Комментарий (необязательно)", "Comment (optional)")}">${esc(c.comment)}</textarea>
     ${asap || delivery || cakePreorder ? "" : `<div class="warn small" style="font-weight:600">${t("Сейчас мы закрыты — можно оформить предзаказ ко времени.", "We are closed now — you can pre-order for a later time.")} ${hoursStatus()}</div>`}
     ${delivery ? `${renderDeliveryAddress(c.address)}
@@ -2181,7 +2258,7 @@ function renderCheckout() {
     ${cakePreorder ? `<div class="note">${t("Торты диаметром 18 и 25 см готовим не менее 2 дней. Выберите дату и время предзаказа для всего заказа.", "Cakes with a diameter of 18 or 25 cm need at least 2 days. Choose a pre-order date and time for the whole order.")}</div>` : ""}
     ${all.length ? `<div class="wrap">${all.map((list, i) => `<button class="chip ${i === day ? "on" : ""}" data-day="${i}">${dayName(list[0])}</button>`).join("")}</div>
       <div class="chips" style="position:static;padding-top:0">${all[day].map(s => `<button class="chip ${slot === s ? "on" : ""}" data-slot="${s.getTime()}">${hhmm(s)}</button>`).join("")}</div>` : ""}
-    ${delivery ? `<div class="note">${t("Доставка Яндекс Go. Сначала оплатите заказ по QR. Когда заказ будет готов, бариста позвонит и согласует стоимость доставки. Доставка оплачивается отдельно после согласования.",
+    ${ownerOrder() ? "" : delivery ? `<div class="note">${t("Доставка Яндекс Go. Сначала оплатите заказ по QR. Когда заказ будет готов, бариста позвонит и согласует стоимость доставки. Доставка оплачивается отдельно после согласования.",
       "Yandex Go delivery. First pay for the order by QR. Once the order is ready, the barista calls to agree on the delivery fee. You pay for delivery separately after confirmation.")}</div>`
       : c.prepayRequired ? `<div class="note">${t("Для этого номера нужна предоплата по СБП. Оплатите заказ по QR или обратитесь к бариста.", "This number requires prepayment. Pay by QR or contact the barista.", "此号码需要预付，请扫码付款或联系咖啡师。")}</div>`
       : `<div class="label">${t("Оплата на кассе", "Pay at the counter")}</div>
@@ -2194,6 +2271,7 @@ function renderCheckout() {
     <button class="btn" data-act="place" ${ok && !c.busy ? "" : "disabled"}>${c.busy ? "…" : byQr ? t("Перейти к оплате по QR", "Continue to QR payment") : pre ? t("Оформить предзаказ", "Place pre-order") : t("Отправить заказ", "Place order")}</button>
     <div class="note ${reason ? "warn" : ""}">${reason || (delivery && !address ? t("Укажите улицу и дом.", "Enter the street and building.")
       : pre && !slot ? t("Выберите время, к которому приготовить заказ.", "Choose when to have the order ready.")
+      : ownerOrder() ? ""
       : byQr ? t("После оплаты нажмите «Я оплатил». Бариста проверит поступление перед принятием заказа.", "Once you have paid, tap “I have paid”. The barista checks the payment before accepting the order.")
       : t("Оплатите заказ на кассе при получении.", "Pay at the counter when you pick up."))}</div>
   </div>`;
@@ -2231,7 +2309,8 @@ function renderStatus() {
       <button class="btn line" data-act="cancel">${t("Отменить заказ", "Cancel order")}</button>
       <div class="note center">${t("Неоплаченный заказ отменится сам через 30 минут.", "An unpaid order is cancelled by itself after 30 minutes.")}</div>`;
   } else if (["new", "accepted", "ready"].includes(o.status)) {
-    actions = o.paid ? `<div class="center" style="font-weight:700">✓ ${t("Оплачено", "Paid")}</div>`
+    actions = o.paid && o.total === 0 ? `<div class="center">${t("Оплата не требуется", "No payment needed", "无需付款")}</div>`
+      : o.paid ? `<div class="center" style="font-weight:700">✓ ${t("Оплачено", "Paid")}</div>`
       : ["card", "cash"].includes(o.payment) ? `<div class="center" style="font-weight:700">${t("Оплата на кассе при получении", "Pay at the counter when you pick up")}</div>`
       : o.paid_claimed ? `<div class="center" style="font-weight:700">${t("Вы отметили оплату. Бариста проверит поступление.", "You marked the order as paid. The barista will check the payment.")}</div>`
       : o.status !== "new" ? `<button class="btn" data-act="pay">${t("Оплатить по QR", "Pay by QR")}</button><button class="btn line" data-act="paid">${t("Я оплатил", "I have paid")}</button>` : "";
@@ -2251,7 +2330,7 @@ function renderStatus() {
       <span class="order-item-name word-label"><span class="whole-word">${l.quantity} ×</span> ${productText(l.title)}${l.unit === "cut" ? " · " + esc(cutText(l.amount)) : l.unit === "diameter" ? " · " + esc(diameterText(l.amount)) : ""}${l.flavor ? " · " + productText(l.flavor) : ""}${l.addons?.length ? " + " + productText(l.addons.map(a => S.lang === "zh" ? addonName(a) : a.name.toLowerCase()).join(addonSeparator())) : ""}
         ${orderItemNotes(l)}</span>
       ${l.price != null ? `<span class="order-item-price">${price(l.price * l.quantity)}</span>` : ""}</div>`).join("")}
-      <div class="order-item order-item-total"><span class="order-item-name muted">${PAYMENTS[o.payment || "sbp"][S.lang === "ru" ? 0 : 1]}</span><b class="order-item-price">${o.total != null ? price(o.total) : ""}</b></div></div>`}
+      <div class="order-item order-item-total"><span class="order-item-name muted">${o.paid && o.total === 0 ? t("Итого", "Total", "总计") : PAYMENTS[o.payment || "sbp"][S.lang === "ru" ? 0 : 1]}</span><b class="order-item-price">${o.total != null ? price(o.total) : ""}</b></div></div>`}
     ${o.delivery_address ? renderDelivery(o) : ""}
     ${actions}</div>${S.pay ? renderPay() : ""}`;
 }
@@ -2328,7 +2407,7 @@ function render() {
   const categoryScroll = document.querySelector(".page > .chips")?.scrollLeft;
   const focus = document.activeElement?.id, caret = document.activeElement?.selectionStart;
   const auth = !S.session && S.account.openIn === S.tab;
-  let html = auth ? accountScreen() : S.tab === "order" ? renderCart() : S.tab === "account" ? renderAccount() : S.tab === "favorites" ? renderFavorites() : renderMenu();
+  let html = auth ? accountScreen() : S.tab === "order" ? renderCart() : S.tab === "account" ? renderAccount() : S.tab === "history" ? renderHistory() : S.tab === "favorites" ? renderFavorites() : renderMenu();
   if (!auth) html += floatingCart() + (S.item ? renderItem() : "") + (S.item && S.extras ? renderExtras() : "") + (S.promoPostId ? renderPromoPost(S.promoPostId) : "");
   if (window.morphdom) {
     // Only what changed is touched: the field being typed in keeps its keyboard (digits stay digits on iPhone),
@@ -2549,7 +2628,6 @@ const onField = (e) => {
   else if (id === "profile-name" && S.profileEdit?.field === "name") S.profileEdit.name = v;
   else if (id === "a-name") { S.account.name = v; render(); }
   else if (id === "a-pass") render();
-  else if (id === "c-name") { S.checkout.name = v; store.set("name", v); render(); }
   else if (id === "c-comment") { S.checkout.comment = v; }
   else if (DELIVERY_FIELDS[id]) {
     const field = DELIVERY_FIELDS[id];
@@ -2646,9 +2724,11 @@ document.addEventListener("click", async (e) => {
       window.history.replaceState({ ...window.history.state, dadItem: null, dadLine: null }, "");
     }
     if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
-    if (d.tab !== "account") S.showHistory = false;
+    if (d.tab !== "history") S.showHistory = false;
+    if (d.tab === "history") void refreshMyOrders().then(() => { if (S.tab === "history") render(); });
     if (d.tab === "order") { S.viewing = false; S.pay = null; }
     S.tab = d.tab; S.item = null; S.extras = null; S.promoPostId = null; render(); window.scrollTo(0, back?.y || 0);
+    if (["order","account"].includes(d.tab) && !S.checkout.busy) void refreshDiscount();
     if (d.tab === "account") {
       void avatar?.load();
       if (!S.dessertPush.registration) void prepareDessertPush();
@@ -2848,8 +2928,8 @@ document.addEventListener("click", async (e) => {
       closeStreetPicker();
       render(); break;
     }
-    case "asap": c.later = false; render(); break;
-    case "later": c.later = true; render(); break;
+    case "asap": if (!c.busy) { c.later = false; c.slot = null; render(); } break;
+    case "later": if (!c.busy) { c.later = true; render(); } break;
     case "auth-close":
       if (!a.busy) {
         if (window.history.state?.dadAuth) window.history.back();
@@ -2913,7 +2993,6 @@ document.addEventListener("click", async (e) => {
         saveSession(session);
         if (window.history.state?.dadAuth) window.history.back();
         if (S.tab === "account") void avatar?.load();
-        if (!c.name) { c.name = S.session.name; store.set("name", c.name); }
         render();
         void checkStaffRole();
         void refreshMyOrders().then(() => { if (S.tab === "account" || S.tab === "order") render(); });
@@ -2945,21 +3024,28 @@ document.addEventListener("click", async (e) => {
     case "avatar": avatar?.pick(); break;
     case "signout": sessionManager.signOut(); render(); break;
     case "place": {
-      if (c.busy || !guestPhone() || S.paused) break;
+      if (c.busy || !personalCheckout() || S.paused) break;
       if (S.cart.some(l => !cartLineAvailable(l)) || overStock().size > 0) { render(); break; }
       const { pre, slot } = checkoutSchedule(c);
       const delivery = isDeliveryCheckout(c), address = delivery ? deliveryAddressText(c.address) : "";
       if ((pre && !slot) || (delivery && (!address || deliveryAddressTooLong(address)))) { render(); break; }
+      const displayed = document.querySelector("[data-cart-total]")?.dataset.cartTotal;
       c.busy = true; c.error = null; render();
-      const payment = usesQrPayment(c) ? "sbp_early" : c.payment;
+      const payment = ownerOrder() ? "card" : usesQrPayment(c) ? "sbp_early" : c.payment;
       const generation = sessionManager.generation;
       try {
-        await refreshFlavorsForOrder();
+        await Promise.all([refreshFlavorsForOrder(), refreshDiscount(true)]);
+        if (generation !== sessionManager.generation) break;
+        if (!personalCheckout() || pre !== preorderCart() || displayed !== String(cartTotal())) {
+          c.error = t("Сумма изменилась. Проверьте заказ и подтвердите ещё раз.",
+            "The total changed. Review your order and confirm again.", "金额已更新，请核对订单并再次确认。");
+          c.busy = false; render(); break;
+        }
         if (generation !== sessionManager.generation) break;
         const tk = await token();
         if (!tk) throw Object.assign(new Error(), { code: S.session ? "auth_unavailable" : "login_required" });
         if (generation !== sessionManager.generation) break;
-        const rows = await rpc("place_order", { p_name: c.name.trim(), p_comment: c.comment.trim(), p_takeaway: c.fulfillment !== "dinein",
+        const rows = await rpc("place_order", { p_name: checkoutName(), p_comment: c.comment.trim(), p_takeaway: c.fulfillment !== "dinein",
           p_items: orderLines(), p_payment: payment, p_pickup_at: slot ? fromLocal(slot).toISOString() : null, p_phone: "",
           ...(address ? { p_address: address } : {}) }, tk);
         if (generation !== sessionManager.generation) break;
@@ -3063,7 +3149,6 @@ document.addEventListener("click", async (e) => {
     saveSession(session, { rotated, persist: false });
     if (rotated) {
       if (session.name !== oldName) {
-        if (S.checkout.name === oldName) S.checkout.name = session.name;
         if (S.tab !== "menu") render();
       }
       return;
@@ -3082,6 +3167,7 @@ document.addEventListener("click", async (e) => {
   // Neither the public catalog nor the personal order history holds up photos or the sign-in screen.
   void photoIndex.refresh();
   const server = loadServer();
+  void refreshDiscount();
   if (S.session) void checkStaffRole();
   void refreshMyOrder().then(() => { if (S.tab !== "menu" || S.myOrder) render(); });
   void loadPromoPosts().then(ok => { if (!ok) setTimeout(() => loadPromoPosts(20000), 2000); });
@@ -3110,6 +3196,8 @@ document.addEventListener("click", async (e) => {
   // With an order on the way: every 5 s; otherwise the history once a minute. The page is drawn again only when
   // something changed, not on every poll.
   let rounds = 0;
+  const offerStamp = () => isOpen() + ":" + S.promos.filter(p => promoOn(p, local())).map(p => p.id).join(",");
+  let previousOffers = offerStamp();
   setInterval(async () => {
     if (document.hidden) return;
     const hours = document.getElementById("menu-hours");
@@ -3118,6 +3206,12 @@ document.addEventListener("click", async (e) => {
       if (hours.textContent !== status) hours.textContent = status;
       hours.classList.toggle("closed", !isOpen(now));
     }
+    const activeOffers = offerStamp();
+    if (activeOffers !== previousOffers && S.bundled && !S.checkout.busy) {
+      previousOffers = activeOffers;
+      render();
+    }
+    if (rounds % 12 === 11 && !S.checkout.busy) void refreshDiscount();
     const showingEarlyQr = S.pay === true && isEarlySbp(S.myOrder);
     const before = JSON.stringify([S.history.map(o => [o.id, o.status, o.updated_at]), S.myOrder?.status, S.myOrder?.updated_at, S.myRef]);
     if (S.session && (S.myRef || S.tab !== "menu" || rounds % 12 === 0)) await refreshMyOrders();
@@ -3131,6 +3225,7 @@ document.addEventListener("click", async (e) => {
   }, POLL_MS);
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden) return;
+    if (!S.checkout.busy) void refreshDiscount();
     void loadPromoPosts();
     void photoIndex.refresh();
     void refreshMyOrder().then(() => { if (S.tab !== "menu" || S.myOrder) render(); });
@@ -3138,6 +3233,7 @@ document.addEventListener("click", async (e) => {
     if (S.bundled) render();
   });
   window.addEventListener("online", () => {
+    if (!S.checkout.busy) void refreshDiscount();
     if (S.session && !S.roleChecked) void checkStaffRole();
     void loadPromoPosts();
     void photoIndex.refresh();
