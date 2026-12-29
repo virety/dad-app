@@ -73,7 +73,7 @@ function deliveryAddressText({ street, house, apartment, details }) {
 }
 const deliveryAddressTooLong = (address) => Array.from(address).length > DELIVERY_ADDRESS_MAX;
 const savedFavorites = store.get("favorites", []);
-const savedCart = store.get("cart", []);
+const cartKey = session => session?.id ? "cart:" + session.id : "cart";
 const LANGUAGES = ["ru", "en", "zh"];
 const LANGUAGE_LABELS = { ru: "RU", en: "EN", zh: "中文" };
 const savedExclusions = store.get("excludedAllergens", []);
@@ -85,7 +85,7 @@ const S = {
   lang: LANGUAGES.includes(savedLanguage) ? savedLanguage : "en",
   tab: "menu", query: "", freshItems: [], promoPosts: freshPromoCache ? savedPromoPosts.posts : [], promoPostId: null,
   bundled: null, menu: null, custom: store.get("catalogRows", []), structure: store.get("menuStructure", null), prices: {}, stop: new Set(store.get("stop", [])), photos: store.get("photos", {}), paused: false, hours: store.get("hours", null), addons: store.get("addons", []), promos: store.get("promos", []), milkExtra: store.get("milkExtra", {}), stock: {}, extras: null,
-  cart: Array.isArray(savedCart) ? savedCart.filter(line => typeof line?.id === "string").map(({ item_comment, ...line }) => line) : [],
+  cart: [],
   excludedAllergens: new Set(Array.isArray(savedExclusions) ? savedExclusions.filter(key => Object.hasOwn(ALLERGENS, key)) : []),
   navigation: [], allergenPanel: false, settingsOpen: false,
   favorites: new Set(Array.isArray(savedFavorites) ? savedFavorites : []), showHistory: false, olderOrders: [], olderBusy: false, olderEnd: false,
@@ -256,13 +256,21 @@ const rpc = (name, args, token, signal) => api("/rest/v1/rpc/" + name, { method:
 
 const sessionManager = createSessionManager(S, {
   onReplace(session) {
+    if (session?.id !== S.session?.id) {
+      restoreCart(session, S.session ? [] : S.cart);
+      if (S.session) {
+        S.checkout.comment = "";
+        S.checkout.slot = S.checkout.error = null;
+        S.checkout.later = false;
+      }
+    }
     S.discount = null;
     if (session) queueMicrotask(() => refreshDiscount());
     avatar?.reset();
     S.role = null;
     S.guestMode = S.roleChecked = false;
     S.history = [];
-    if (S.tab === "history") S.tab = "account";
+    if (["history", "details"].includes(S.tab)) S.tab = "account";
     S.profileEdit = null;
     S.account.openIn = null;
     S.showHistory = S.olderBusy = S.olderEnd = false;
@@ -712,6 +720,45 @@ function draftVariant(item, draft) {
 // The controls repeat the exact recipe last chosen, without reordering the receipt.
 const touchedLines = new WeakMap();
 let touchOrder = 0;
+// Store recipes and quantities only. Recalculate stock and prices with the current menu on every visit.
+function readCart(session) {
+  const lines = store.get(cartKey(session), []);
+  if (!Array.isArray(lines)) return [];
+  return lines.filter(l => typeof l?.id === "string" && Number.isInteger(l.quantity) && l.quantity > 0 && l.quantity <= 20)
+    .map(({ item_comment, addedOrder, ...line }) => {
+      if (Number.isSafeInteger(addedOrder)) {
+        touchOrder = Math.max(touchOrder, addedOrder);
+        touchedLines.set(line, addedOrder);
+      }
+      return line;
+    });
+}
+function saveCart(session = S.session) {
+  store.set(cartKey(session), S.cart.length ? S.cart.map(l => ({ ...l, addedOrder: touchedLines.get(l) })) : null);
+}
+function mergeServing(line) {
+  const key = lineKey(line);
+  const same = S.cart.find(l => l.quantity + line.quantity <= 20 && lineKey(l) === key);
+  if (same) same.quantity += line.quantity; else S.cart.push(line);
+  touchedLines.set(same || line, ++touchOrder);
+  return same || line;
+}
+function restoreCart(session, anonymous) {
+  S.cart = readCart(session);
+  if (!session?.id || !anonymous.length) return;
+  // A signed-in session from the previous release may still have the unscoped draft.
+  const latest = anonymous.reduce((a, b) => (touchedLines.get(a) || 0) > (touchedLines.get(b) || 0) ? a : b);
+  let last;
+  for (const line of anonymous) {
+    const merged = mergeServing(line);
+    if (line === latest) last = merged;
+  }
+  touchedLines.set(last, ++touchOrder);
+  saveCart(session);
+  store.set("cart", null);
+}
+restoreCart(S.session, S.session ? readCart(null) : []);
+
 function lastCartLine(id) {
   let last;
   for (const line of S.cart) {
@@ -735,12 +782,9 @@ function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
     ...(syrup ? { replacementSyrup: { id: syrup.id, name: syrup.name, name_en: syrup.name_en, name_zh: syrup.name_zh } } : {}),
     noSauce: selection.noSauce === true && !!v.removableSauce,
     omissions: selectedIngredients(v, selection).map(ingredient => ingredient.id) };
-  const key = lineKey(line);
-  const same = S.cart.find(l => l.quantity + quantity <= 20 && lineKey(l) === key);
-  if (same) same.quantity += quantity; else S.cart.push(line);
-  touchedLines.set(same || line, ++touchOrder);
-  store.set("cart", S.cart);
-  return same || line;
+  const added = mergeServing(line);
+  saveCart();
+  return added;
 }
 const cartCount = () => S.cart.reduce((a, l) => a + l.quantity, 0);
 const hasCakePreorder = () => S.cart.some(isCakePreorder);
@@ -877,12 +921,25 @@ const promoOn = (p, l) => p.active && p.days.includes((l.getUTCDay() + 6) % 7 + 
   && (p.end_time == null ? isOpen(l) : minuteOf(l) < mins(p.end_time)) && (!p.until_date || l.toISOString().slice(0, 10) <= p.until_date);
 const canOrderNow = c => !isDeliveryCheckout(c) && !hasCakePreorder() && isOpen();
 const preorderCart = () => S.checkout.later || !canOrderNow(S.checkout);
+function promoTargets(p, item, cat, section) {
+  return !p.targets.includes("-item:" + item.id) &&
+    (p.targets.includes("item:" + item.id) || p.targets.includes(cat) || p.targets.includes(section));
+}
+function eveningPreorderNotice() {
+  const now = local();
+  if (now.getUTCHours() !== 20) return false;
+  const offer = S.promos.find(p => p.id === "dad-desserts-evening" && promoOn(p, now));
+  return !!offer && S.cart.some(line => {
+    const item = resolve(line)?.item;
+    return item && itemSections.get(item) === "desserts" &&
+      promoTargets(offer, item, "cat:" + itemCategory(item.id), "section:desserts");
+  });
+}
 function promoFor(item, inCart = false) {
   const now = local(), cat = "cat:" + itemCategory(item.id), section = "section:" + itemSections.get(item);
   const personal = inCart && personalCheckout() && S.discount && (!S.discount.owner || ownerOrder()) && ["all", cat, section].includes(S.discount.target) ? S.discount : null;
   if (inCart && preorderCart()) return personal;
-  const best = S.promos.filter(p => promoOn(p, now) && !p.targets.includes("-item:" + item.id)
-    && (p.targets.includes("item:" + item.id) || p.targets.includes(cat) || p.targets.includes(section)))
+  const best = S.promos.filter(p => promoOn(p, now) && promoTargets(p, item, cat, section))
     .sort((a, b) => b.percent - a.percent || String(a.created_at).localeCompare(String(b.created_at)) || a.id.localeCompare(b.id))[0];
   return !best || personal?.percent >= best.percent ? personal : best;
 }
@@ -1443,7 +1500,7 @@ function itemRow(item) {
 function topBar(right = "") {
   const home = S.tab === "menu";
   const previous = S.navigation.at(-1)?.tab || "menu";
-  if (["account", "order", "history"].includes(S.tab)) {
+  if (["account", "order", "history", "details"].includes(S.tab)) {
     return `<header class="top page-nav"><button class="back" aria-label="${t("Назад", "Back", "返回")}" data-tab="${previous}" data-back="true">
       <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
       <span>Dreams and Dreamers</span>${right || (S.tab === "account" ? menuShortcuts() : "")}</header>
@@ -1869,10 +1926,9 @@ function notificationSettings() {
 }
 function profileEditor() {
   const edit = S.profileEdit;
-  if (!edit) return `<div class="profile-actions">
-    <button class="link" data-act="edit-name">${t("Изменить имя", "Edit name", "修改姓名")}</button>
-    <button class="link" data-act="edit-password">${t("Сменить пароль", "Change password", "修改密码")}</button>
-  </div>`;
+  if (!edit) return `<button class="row account-edit" data-act="edit-name" aria-label="${t("Изменить имя", "Edit name", "修改姓名")}">
+    ${t("Имя", "Name", "姓名")}<b>${esc(S.session.name || t("Изменить имя", "Edit name", "修改姓名"))}</b></button>
+    <button class="row account-edit" data-act="edit-password">${t("Изменить пароль", "Change password", "修改密码")}</button>`;
   const disabled = edit.busy ? "disabled" : "";
   return `<form id="profile-editor" class="profile-editor stack">
     ${edit.field === "name" ? `<label>${t("Имя", "Name", "姓名")}
@@ -1902,7 +1958,7 @@ async function verifyProfilePassword(id, email, password) {
 
 async function saveProfileEdit() {
   const edit = S.profileEdit;
-  if (!edit || edit.busy || !S.session || S.tab !== "account") return;
+  if (!edit || edit.busy || !S.session || S.tab !== "details") return;
   const { id, email } = S.session, generation = sessionManager.generation;
   const current = () => S.profileEdit === edit && S.session?.id === id && generation === sessionManager.generation;
   const changingPassword = edit.field === "password";
@@ -1968,22 +2024,29 @@ function renderAccount() {
     <p id="menu-hours" class="status ${isOpen() ? "" : "closed"}">${hoursStatus()}</p>
     <p class="status">${cafeLinks()}</p></section>`;
   if (!S.session) return `${header}${accountEntry()}${preferences}${documents}</div>`;
-  const phone = guestPhone();
   const history = personalCheckout() ? `<button class="row history-link" data-tab="history">${t("Мои заказы", "My orders", "我的订单")}<span aria-hidden="true">›</span></button>` : "";
   const mode = S.role ? `<button class="btn line" data-act="switch-mode">${t("Сменить режим", "Switch mode", "切换模式")}</button>` : "";
-  return `${header}${phone && avatar?.row() || ""}
+  return `${header}${guestPhone() && avatar?.row() || ""}
+    ${loyaltyCard()}<button class="row history-link" data-tab="details">${t("Аккаунт", "Account", "账户")}<span aria-hidden="true">›</span></button>
+    ${history}${mode}${preferences}
+    ${documents}<button class="link warn" data-act="signout">${t("Выйти", "Sign out", "退出登录")}</button></div>`;
+}
+
+function renderDetails() {
+  if (!S.session) return renderAccount();
+  const phone = guestPhone();
+  return `<div class="page">${topBar()}<h1>${t("Аккаунт", "Account", "账户")}</h1>
     <div class="table" style="margin-top:16px">
       <div><span>${phone ? t("Телефон", "Phone", "电话") : t("Логин", "Login", "用户名")}</span>
         <b>${esc(phone ? phoneText(phone) : S.session.email?.split("@")[0])}</b></div>
-      <div><span>${t("Имя", "Name", "姓名")}</span><b>${esc(S.session.name || "—")}</b></div></div>
-    ${loyaltyCard()}${history}${profileEditor()}${mode}${preferences}
-    ${documents}<button class="link warn" data-act="signout">${t("Выйти", "Sign out", "退出登录")}</button></div>`;
+    </div>
+    ${profileEditor()}</div>`;
 }
 
 function renderHistory() {
   const recentIds = new Set(S.history.map(o => o.id));
   const orders = S.showHistory ? [...S.history, ...S.olderOrders.filter(o => !recentIds.has(o.id))] : S.history.slice(0, 3);
-  return `<div class="page">${topBar()}<h1>${t("Мои заказы", "My orders", "我的订单")}</h1>${activeOrderShortcut()}
+  return `<div class="page">${topBar()}<h1>${t("Мои заказы", "My orders", "我的订单")}</h1>
     ${orders.length ? orders.map(o => {
       const when = local(new Date(o.pickup_at || o.created_at));
       const bad = FINISHED.includes(o.status) && o.status !== "done";
@@ -2140,10 +2203,11 @@ function renderCart() {
       ${favoriteItems().length ? `<button class="btn" data-tab="favorites">${t("Выбрать из избранного", "Choose from favorites", "从收藏中选择")}</button>` : ""}</div></div>`;
   const pre = preorderCart(), total = cartTotal(), full = cartFullTotal();
   const savings = cartSavings();
-  const preNote = pre ? `<p class="preorder-note" role="status">${savings
-    ? t("На предзаказы акции не действуют. Персональная скидка учтена.",
-        "Promotions exclude pre-orders. Your personal discount has been applied.", "预订不参加促销活动。已应用专属折扣。")
-    : t("На предзаказы акции не действуют.", "Promotions don’t apply to pre-orders.", "预订不参加促销活动。")}</p>` : "";
+  const showEveningNote = pre && eveningPreorderNotice();
+  const preNote = showEveningNote ? `<p class="preorder-note" role="status">${savings
+    ? t("Вечерняя скидка на десерты не действует на предзаказы. Персональная скидка учтена.",
+        "The evening dessert discount doesn’t apply to pre-orders. Your personal discount has been applied.", "预订订单不享受晚间甜点优惠。已应用专属折扣。")
+    : t("Вечерняя скидка на десерты не действует на предзаказы.", "The evening dessert discount doesn’t apply to pre-orders.", "预订订单不享受晚间甜点优惠。")}</p>` : "";
   const over = overStock();
   const lines = S.cart.map((l, i) => {
     const r = resolve(l);
@@ -2182,7 +2246,7 @@ function renderCart() {
   const hasKitchenExtras = S.cart.some(l => addonsOf(l).some(kitchenExtra));
   const nutritionText = nutrition ? `<p class="note">${hasKitchenExtras ? t("КБЖУ без добавок", "Nutrition excluding extras", "不含配菜的营养成分") : t("КБЖУ заказа", "Order nutrition")}${nutrition.incomplete ? t(" (частично)", " (partial)") : ""} · ${nutrition.estimate ? "≈ " : ""}${esc(kbju(nutrition.total))}</p>` : "";
   return `<div class="page">${topBar(`<button class="link" data-act="empty">${t("Очистить", "Clear")}</button>`)}<h1>${t("Мой заказ", "My order")}</h1>
-    ${renderFulfillment()}${cards}${loyaltyCard(true)}${lines}${nutritionText}${savings}${preNote}<div class="total" data-cart-total="${total}"><span>${t("К оплате", "To pay")}</span><b>${full != null ? `<s class="muted" style="font-size:.7em">${price(full)}</s>` : ""}<span>${total != null ? price(total) : "—"}</span></b></div>${renderCheckout()}</div>`;
+    ${renderFulfillment()}${cards}${loyaltyCard(true)}${lines}${nutritionText}${savings}${preNote}<div class="total" data-cart-total="${total}"><span>${t("К оплате", "To pay")}</span><b>${full != null ? `<s class="muted" style="font-size:.7em">${price(full)}</s>` : ""}<span>${total != null ? price(total) : "—"}</span></b></div>${renderCheckout(showEveningNote)}</div>`;
 }
 
 function checkoutSchedule(c) {
@@ -2221,7 +2285,7 @@ function renderDeliveryAddress(address) {
       <textarea class="field" id="c-details" rows="2" maxlength="${DELIVERY_ADDRESS_MAX}">${esc(address.details)}</textarea></div>`;
 }
 
-function renderCheckout() {
+function renderCheckout(showEveningNote) {
   const c = S.checkout;
   const heading = `<div class="heading"><h2>${t("Оформление", "Checkout")}</h2></div>`;
   const delivery = isDeliveryCheckout(c);
@@ -2268,7 +2332,7 @@ function renderCheckout() {
     }).join("")}</div>
     ${SHOW_OPTIONAL_SBP ? `<div class="wrap"><button class="chip ${c.sbpEarlyAccess ? "on" : ""}" data-pay="sbp" aria-pressed="${c.sbpEarlyAccess}">${t("СБП по QR · ранний доступ", "SBP by QR · early access")}</button></div>` : ""}`}
     ${c.error ? `<div class="warn small" style="font-weight:600">${esc(c.error)}</div>` : ""}
-    <button class="btn" data-act="place" ${ok && !c.busy ? "" : "disabled"}>${c.busy ? "…" : byQr ? t("Перейти к оплате по QR", "Continue to QR payment") : pre ? t("Оформить предзаказ", "Place pre-order") : t("Отправить заказ", "Place order")}</button>
+    <button class="btn${showEveningNote ? " preorder-no-offer" : ""}" data-act="place" ${ok && !c.busy ? "" : "disabled"}>${c.busy ? "…" : byQr ? t("Перейти к оплате по QR", "Continue to QR payment") : pre ? t("Оформить предзаказ", "Place pre-order") : t("Отправить заказ", "Place order")}</button>
     <div class="note ${reason ? "warn" : ""}">${reason || (delivery && !address ? t("Укажите улицу и дом.", "Enter the street and building.")
       : pre && !slot ? t("Выберите время, к которому приготовить заказ.", "Choose when to have the order ready.")
       : ownerOrder() ? ""
@@ -2407,7 +2471,7 @@ function render() {
   const categoryScroll = document.querySelector(".page > .chips")?.scrollLeft;
   const focus = document.activeElement?.id, caret = document.activeElement?.selectionStart;
   const auth = !S.session && S.account.openIn === S.tab;
-  let html = auth ? accountScreen() : S.tab === "order" ? renderCart() : S.tab === "account" ? renderAccount() : S.tab === "history" ? renderHistory() : S.tab === "favorites" ? renderFavorites() : renderMenu();
+  let html = auth ? accountScreen() : S.tab === "order" ? renderCart() : S.tab === "account" ? renderAccount() : S.tab === "details" ? renderDetails() : S.tab === "history" ? renderHistory() : S.tab === "favorites" ? renderFavorites() : renderMenu();
   if (!auth) html += floatingCart() + (S.item ? renderItem() : "") + (S.item && S.extras ? renderExtras() : "") + (S.promoPostId ? renderPromoPost(S.promoPostId) : "");
   if (window.morphdom) {
     // Only what changed is touched: the field being typed in keeps its keyboard (digits stay digits on iPhone),
@@ -2715,10 +2779,8 @@ document.addEventListener("click", async (e) => {
     const back = d.back && S.navigation.pop();
     if (!back && d.tab === "menu") S.navigation = [];
     else if (!back && d.tab !== S.tab) S.navigation.push({ tab: S.tab, y: pageScrollBeforeSheet ?? window.scrollY });
-    if (d.tab !== "account") {
-      S.allergenPanel = S.settingsOpen = false;
-      if (!S.profileEdit?.busy) S.profileEdit = null;
-    }
+    if (d.tab !== "account") S.allergenPanel = S.settingsOpen = false;
+    if (d.tab !== "details" && !S.profileEdit?.busy) S.profileEdit = null;
     closeStreetPicker();
     if (S.item && window.history.state?.dadItem) {
       window.history.replaceState({ ...window.history.state, dadItem: null, dadLine: null }, "");
@@ -2806,7 +2868,7 @@ document.addEventListener("click", async (e) => {
       S.cart.splice(i, 1);
       c.error = null;
       if (!S.cart.length) c.sbpEarlyAccess = c.prepayRequired = false;
-      store.set("cart", S.cart); render();
+      saveCart(); render();
     }
     return;
   }
@@ -2827,7 +2889,7 @@ document.addEventListener("click", async (e) => {
     if (l.quantity <= 0) S.cart.splice(i, 1); else l.quantity = Math.min(20, l.quantity);
     if (!S.cart.length) c.sbpEarlyAccess = c.prepayRequired = false;
     c.error = null;
-    store.set("cart", S.cart); render(); flyToCart(flight); return;
+    saveCart(); render(); flyToCart(flight); return;
   }
   if (d.open) {
     const o = openOrders().find(x => x.id === d.open);
@@ -2920,7 +2982,7 @@ document.addEventListener("click", async (e) => {
       closeItemDetail();
       break;
     }
-    case "empty": S.cart = []; c.sbpEarlyAccess = c.prepayRequired = false; store.set("cart", S.cart); render(); break;
+    case "empty": S.cart = []; c.sbpEarlyAccess = c.prepayRequired = false; saveCart(); render(); break;
     case "dinein-mode": case "pickup-mode": case "delivery-mode": {
       const fulfillment = d.act.replace("-mode", "");
       if (!OFFER_DELIVERY && fulfillment === "delivery") break;
@@ -3013,7 +3075,7 @@ document.addEventListener("click", async (e) => {
       a.busy = false; render(); break;
     }
     case "edit-name": case "edit-password":
-      if (!S.session || S.profileEdit || S.tab !== "account") break;
+      if (!S.session || S.profileEdit || S.tab !== "details") break;
       S.profileEdit = { field: d.act.slice(5), name: S.session.name || "", busy: false, error: "" };
       render();
       document.querySelector("#profile-editor input")?.focus();
@@ -3045,13 +3107,20 @@ document.addEventListener("click", async (e) => {
         const tk = await token();
         if (!tk) throw Object.assign(new Error(), { code: S.session ? "auth_unavailable" : "login_required" });
         if (generation !== sessionManager.generation) break;
+        const submitted = new Map(S.cart.map(line => [line, line.quantity]));
         const rows = await rpc("place_order", { p_name: checkoutName(), p_comment: c.comment.trim(), p_takeaway: c.fulfillment !== "dinein",
           p_items: orderLines(), p_payment: payment, p_pickup_at: slot ? fromLocal(slot).toISOString() : null, p_phone: "",
           ...(address ? { p_address: address } : {}) }, tk);
         if (generation !== sessionManager.generation) break;
         const { id, token: orderToken } = rows[0];
+        if (!id || !orderToken) throw new Error("Missing order receipt");
         setRef({ id, token: orderToken });
-        S.cart = []; store.set("cart", S.cart); c.comment = ""; c.slot = null; c.sbpEarlyAccess = c.prepayRequired = false;
+        // Keep servings added while waiting for confirmation.
+        S.cart = S.cart.filter(line => {
+          line.quantity -= submitted.get(line) || 0;
+          return line.quantity > 0;
+        });
+        saveCart(); c.comment = ""; c.slot = null; c.sbpEarlyAccess = c.prepayRequired = false;
         await refreshMyOrder();
         S.pay = payment === "sbp_early" && S.myOrder?.id === id && canPayEarly(S.myOrder) ? true : null;
       } catch (err) {
@@ -3135,6 +3204,11 @@ document.addEventListener("click", async (e) => {
   });
   render();
   window.addEventListener("storage", event => {
+    if (event.key === cartKey(S.session) && !S.checkout.busy) {
+      S.cart = readCart(S.session);
+      render();
+      return;
+    }
     if (event.key === "favorites") {
       const saved = store.get("favorites", []);
       S.favorites = new Set(Array.isArray(saved) ? saved : []);

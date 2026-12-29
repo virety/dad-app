@@ -43,7 +43,7 @@
   .logo { width: 44px; height: 44px; border: 2.5px solid var(--blue); border-radius: 50%; display: grid; place-items: center; font-weight: 500; font-size: 16px; letter-spacing: -.3px; }
   .logo.big { width: 96px; height: 96px; border-width: 3px; font-size: 34px; margin: 24px auto 8px; }
   .top { height: 64px; }
-  .page-nav { display: grid; grid-template-columns: 1fr auto 1fr; gap: 4px; height: auto; min-height: 58px; border-bottom: 1px solid; }
+  .page-nav { display: grid; grid-template-columns: 1fr auto 1fr; gap: 4px; height: auto; min-height: 58px; }
   .page-nav > span { text-transform: uppercase; font-size: clamp(11px, 3.1vw, 15px); letter-spacing: .32em; padding-left: .32em; text-align: center; }
   .page-nav .back { width: 48px; height: 48px; display: flex; align-items: center; }
   .page-nav .link, .page-nav .shortcuts { justify-self: end; min-height: 44px; }
@@ -192,6 +192,7 @@
   .muted { color: var(--muted); } .warn { color: var(--warn); }
   .small { font-size: 14px; } .note { font-size: 14px; color: var(--muted); font-weight: 500; }
   .btn { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 54px; border-radius: 999px; background: var(--blue); color: var(--on-fill); font-weight: 800; font-size: 17px; letter-spacing: .5px; text-transform: uppercase; text-decoration: none; padding: 0 16px; text-align: center; }
+  .btn.preorder-no-offer:enabled { opacity: .78; }
   .btn:disabled, .btn.off { background: var(--muted); }
   .btn.line { background: var(--surface); color: var(--blue); border: 1.5px solid var(--blue); min-height: 46px; font-size: 16px; }
   .link { font-weight: 700; font-size: 16px; padding: 8px 0; }
@@ -308,8 +309,10 @@
   .welcome-actions { display: flex; flex-wrap: wrap; gap: 10px; }
   .welcome-actions .btn { flex: 1 1 112px; min-height: 48px; color: #242e59; background: var(--on-fill); padding: 10px 12px; font-size: 16px; }
   .welcome-actions .btn:last-child { flex-basis: 148px; color: inherit; background: transparent; border: 1.5px solid currentColor; }
-  .profile-actions { margin: 12px 0; display: flex; gap: 6px 20px; flex-wrap: wrap; }
-  .profile-actions button { min-height: 44px; font-size: 14px; }
+  .row.account-edit { padding-block: 14px; font-size: 16px; }
+  .account-edit b { margin-left: auto; overflow-wrap: anywhere; text-align: right; }
+  .account-edit::after { content: ""; width: 8px; height: 8px; flex: none; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); margin: 0 4px 0 auto; }
+  .account-edit:has(b)::after { margin-left: 0; }
   .profile-editor { margin-block: 14px; padding: 16px; border-radius: 16px; background: var(--tint); }
   .profile-editor label { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
   [data-theme="dark"] .welcome-actions .btn:first-child { background: white; color: black; }
@@ -512,6 +515,6 @@
 <script src="./common.js?v=2.0.27"></script>
 <script src="./avatar.js?v=2.0.21"></script>
 <script src="./addon-zh.js?v=2.0.27"></script>
-<script src="./menu.js?v=2.0.30"></script>
+<script src="./menu.js?v=2.0.31"></script>
 </body>
 </html>
