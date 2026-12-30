@@ -1646,10 +1646,11 @@ function favoriteToggle(item) {
 }
 function renderFavorites() {
   const items = favoriteItems();
+  const heart = `<svg class="favorite-hint-icon" viewBox="0 0 24 24" role="img" aria-label="${t("сердечко", "heart", "爱心")}">${ICONS.favorites}</svg>`;
   return `<div class="page wide">${topBar()}<h1 class="favorites-title">${favoritesTitle()}</h1>
     ${items.length ? `<div class="items">${items.map(itemRow).join("")}</div>` : `<div class="empty stack">
       <b>${t("Здесь пока пусто", "No favorites yet", "还没有收藏")}</b>
-      <p>${t("Нажмите ❤️ у блюда или напитка, чтобы сохранить его.", "Tap ❤️ on a dish or drink to save it.", "点按餐品或饮料上的 ❤️ 即可收藏。")}</p>
+      <p>${t(`Нажмите ${heart} у блюда или напитка, чтобы сохранить его.`, `Tap ${heart} on a dish or drink to save it.`, `点按餐品或饮料上的 ${heart} 即可收藏。`)}</p>
       ${goToMenu()}</div>`}</div>`;
 }
 

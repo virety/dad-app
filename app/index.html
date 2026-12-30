@@ -9,8 +9,8 @@
 <link rel="canonical" href="https://virety.github.io/dad-app/app/">
 <meta name="description" content="Меню DAD, заказ заранее и самовывоз. Владивосток, ул. Адмирала Фокина, 14.">
 <meta name="theme-color" content="#F1E9DC">
-<link rel="stylesheet" href="./theme.css?v=2.0.27">
-<script src="./theme.js?v=2.0.27"></script>
+<link rel="stylesheet" href="./theme.css?v=2.0.34">
+<script src="./theme.js?v=2.0.34"></script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="DAD">
@@ -64,9 +64,6 @@
     --blue: #242e59; --bg: #f1e9dc; --tint: #e5ddcd; --surface: #f8f4ec; --side: #ede5d8;
     --muted: #64636b; --secondary: #505268; --rule: #ada99f; --hair: rgb(36 46 89 / 18%);
     --on-fill: #fffaf0; --warn: #a23d18; --extra: var(--surface);
-  }
-  :root[data-theme="dark"] {
-    --warn: #fff; --ok: #eee; --surface: #131313; --tint: #202020; --muted: #bbb;
   }
   :root { accent-color: var(--blue); }
   a { color: inherit; }
@@ -235,13 +232,14 @@
   .street-options button + button { border-top: 1px solid var(--hair); }
   .street-options button[aria-selected="true"], .street-options button:hover { background: var(--tint); }
   .favorite-toggle { position: fixed; top: calc(var(--safe-t) + 12px); right: 12px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--surface); box-shadow: 0 2px 10px rgba(0,0,0,.12); z-index: 31; }
-  .page:has(.favorites-title + .empty) {
-    min-height: 100vh; min-height: 100dvh; display: grid;
-    grid-template-rows: auto auto 1fr; padding-bottom: calc(132px + var(--safe-b));
+  .page:has(> h1 + .empty.stack) {
+    min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column;
+    padding-bottom: calc(min(132px, 28vh) + var(--safe-b));
   }
-  .favorites-title + .empty { justify-content: center; padding: 18px 0; }
+  .page > h1 + .empty.stack { flex: 1 0 auto; justify-content: center; padding: 18px 0; }
+  .page > h1 + .empty.stack b { margin: 0; }
   .favorites-title + .empty p { max-width: 32ch; align-self: center; line-height: 1.45; margin: 0 0 12px; }
-  .favorites-title + .empty b { margin: 0; }
+  .favorite-hint-icon { width: 1.15em; height: 1.15em; vertical-align: -.19em; color: var(--blue); }
   .favorites-title { font-size: min(11.8vw,46px); }
   .dish-row { position: relative; min-width: 0; }
   .dish-row .favorite-toggle { position: absolute; top: 10px; right: 10px; z-index: 1; }
@@ -268,7 +266,8 @@
   .menu-language option { background: var(--bg); }
   .shortcut { position: relative; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; }
   .shortcut:active, .shortcut:hover { background: var(--tint); }
-  .shortcut svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+  .shortcut svg { width: 23px; height: 23px; }
+  .shortcut svg, .favorite-hint-icon { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
   .floating-cart { position: fixed; bottom: calc(16px + var(--safe-b)); left: 50%; transform: translateX(-50%); z-index: 20;
     display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 64px;
     background: var(--blue); color: var(--on-fill); padding: 0 12px 0 22px; width: min(calc(100% - 32px), 540px);
@@ -331,7 +330,7 @@
   .delete-consent input { flex: none; width: 20px; height: 20px; accent-color: var(--blue); }
   .delete-account { margin-top: 20px; }
   .history-link[data-tab="details"] { overflow-wrap: anywhere; }
-  [data-theme="dark"] .welcome-actions .btn:first-child { background: white; color: black; }
+  [data-theme="dark"] .welcome-actions .btn:first-child { background: var(--blue); color: var(--on-fill); }
   #allergen-options p { color: var(--secondary); font-size: 14px; }
   .variant-warning .chip.on:is([data-size], [data-milk]) { outline: 2px solid var(--warn); outline-offset: 2px; }
   .allergen-warning { color: var(--warn); border: 1px solid currentColor; border-radius: 12px; padding: 10px 12px; font-size: 15px; font-weight: 700; }
@@ -531,6 +530,6 @@
 <script src="./common.js?v=2.0.32"></script>
 <script src="./avatar.js?v=2.0.21"></script>
 <script src="./addon-zh.js?v=2.0.27"></script>
-<script src="./menu.js?v=2.0.33"></script>
+<script src="./menu.js?v=2.0.34"></script>
 </body>
 </html>

@@ -6,7 +6,7 @@
 
   function apply(dark) {
     root.dataset.theme = dark ? "dark" : "light";
-    meta.content = dark ? "#000000" : lightColor;
+    meta.content = dark ? "#10162D" : lightColor;
     document.getElementById("theme-switch")?.setAttribute("aria-checked", String(dark));
   }
 
