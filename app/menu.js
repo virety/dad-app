@@ -122,7 +122,9 @@ const offeredVariants = (item) => item.variants.filter(v => !isCakePreorder(v) |
   || item.flavors?.some(f => cakePreorderPrice(item.id, v, f.id) != null));
 const isCut = (item) => item.variants.some(v => v.unit === "cut");
 // A quarter for those: guests take it most often.
-const defVariant = (item) => item.variants.find(v => v.unit === "cut" && v.amount === 4) || offeredVariants(item)[0];
+const defaultSlice = item => item.variants.find(v => v.unit === "cut" && v.amount === 4)
+  || item.variants.find(v => v.unit === "cut" && v.amount > 1);
+const defVariant = (item) => defaultSlice(item) || offeredVariants(item)[0];
 const kbju = (n) => n ? `${esc(n.kcal)} / ${fmt(n.protein)} / ${fmt(n.fat)} / ${fmt(n.carbs)}` : "";
 const fmt = (x) => (Math.round(x * 10) / 10).toLocaleString(S.lang === "ru" ? "ru-RU" : "en-US", { minimumFractionDigits: 1 });
 // 8 921…, +7 921… and 921… (ten digits, without the country code) are the same Russian number.
@@ -874,13 +876,18 @@ function synchronizeCart() {
 }
 restoreCart(S.session, S.session ? unpackCart(store.get("cart", [])) : []);
 
-function lastCartLine(id) {
+function lastCartLine(id, slice) {
   let last;
   for (const line of S.cart) {
     if (id && line.id !== id) continue;
+    if (slice && !plainSlice(line, slice)) continue;
     if (!last || (touchedLines.get(line) || 0) >= (touchedLines.get(last) || 0)) last = line;
   }
   return last;
+}
+function plainSlice(line, slice) {
+  return line.amount === slice.amount && !isCakePreorder(line) && !line.flavor && !line.addons?.length
+    && !line.omissions?.length && !line.noSauce;
 }
 function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
   if (requiresFlavor(item.id) && !validFlavor(item, flavor)) return;
@@ -1455,7 +1462,7 @@ function floatingCart() {
   return `<div class="floating-cart" id="floating-cart">
     <button class="cart-open" data-tab="order" aria-live="polite">
       <span>${t("Ваш заказ", "Your order", "您的订单")}</span>
-      <span class="cart-prices">${full == null ? "" : `<s>${price(full)}</s>`}<b>${total == null ? cartUnits(n) : price(total)}</b></span>
+      <span class="cart-prices"><b>${total == null ? cartUnits(n) : price(total)}</b>${full == null ? "" : `<s>${price(full)}</s>`}</span>
     </button>${quantityControls(lastCartLine(), n)}
   </div>`;
 }
@@ -1597,8 +1604,9 @@ function itemRow(item) {
   const whole = isCut(item) ? item.variants.find(v => v.amount === 1) : null, wp = whole ? sortPrice(item, whole, null) : null;
   const meta = v.unit === "pc" ? (source?.nutritionWeightGrams ? portionLabel(v, source) : "") : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
   const favorite = S.tab === "favorites";
-  const line = !favorite && lastCartLine(item.id);
-  const count = line && S.cart.reduce((sum, l) => sum + (l.id === item.id ? l.quantity : 0), 0);
+  const slice = !item.flavors?.length && !requiresFlavor(item.id) && defaultSlice(item);
+  const line = !favorite && lastCartLine(item.id, slice);
+  const count = line && S.cart.reduce((sum, l) => sum + (l.id === item.id && (!slice || plainSlice(l, slice)) ? l.quantity : 0), 0);
   const action = favorite ? favoriteToggle(item) : line ? quantityControls(line, count) : !ok ? "" :
     `<button class="quick-add" data-quick-add="${esc(item.id)}" aria-label="${t("Добавить в корзину", "Add to cart", "加入购物车")} · ${esc(L(item.name))}">+</button>`;
   const fresh = S.freshItems.includes(item);
@@ -1641,7 +1649,7 @@ function renderFavorites() {
   return `<div class="page wide">${topBar()}<h1 class="favorites-title">${favoritesTitle()}</h1>
     ${items.length ? `<div class="items">${items.map(itemRow).join("")}</div>` : `<div class="empty stack">
       <b>${t("Здесь пока пусто", "No favorites yet", "还没有收藏")}</b>
-      <p>${t("Нажмите «сердечко» у блюда или напитка, чтобы сохранить его.", "Tap the heart on a dish or drink to save it.", "点按餐品或饮料上的爱心即可收藏。")}</p>
+      <p>${t("Нажмите ❤️ у блюда или напитка, чтобы сохранить его.", "Tap ❤️ on a dish or drink to save it.", "点按餐品或饮料上的 ❤️ 即可收藏。")}</p>
       ${goToMenu()}</div>`}</div>`;
 }
 
@@ -2473,15 +2481,15 @@ function renderCart() {
       ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
       ${ok ? (over.has(lineKey(l)) ? `<span class="out">${t("Уменьшите количество", "Reduce quantity")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}
       <span class="line-cost">${reduced ? `<span class="pct">−${discount.percent}%</span>` : ""}${p != null && l.quantity > 1 ? `<span>${price(p)} × ${l.quantity}</span>` : ""}
-        ${reduced ? `<s class="muted">${price(before * l.quantity)}</s>` : ""}
-        <b class="price">${p == null ? "—" : price(p * l.quantity)}</b></span></span></button>
+        <b class="price">${p == null ? "—" : price(p * l.quantity)}</b>
+        ${reduced ? `<s class="muted">${price(before * l.quantity)}</s>` : ""}</span></span></button>
       <div class="qty"><button data-dec="${i}" aria-label="${t("Уменьшить", "Decrease", "减少")} · ${esc(L(r.item.name))}">−</button><span>${l.quantity}</span><button data-inc="${i}" aria-label="${t("Увеличить", "Increase", "增加")} · ${esc(L(r.item.name))}">+</button></div></div>`;
   }).join("");
   const nutrition = cartNutrition();
   const hasKitchenExtras = S.cart.some(l => addonsOf(l).some(kitchenExtra));
   const nutritionText = nutrition ? `<p class="note">${hasKitchenExtras ? t("КБЖУ без добавок", "Nutrition excluding extras", "不含配菜的营养成分") : t("КБЖУ заказа", "Order nutrition")}${nutrition.incomplete ? t(" (частично)", " (partial)") : ""} · ${nutrition.estimate ? "≈ " : ""}${esc(kbju(nutrition.total))}</p>` : "";
   return `<div class="page">${topBar(`<button class="link" data-act="empty">${t("Очистить", "Clear")}</button>`)}<h1>${t("Мой заказ", "My order")}</h1>
-    ${renderFulfillment()}${cards}${loyaltyCard(true)}${lines}${nutritionText}${savings}${preNote}<div class="total" data-cart-total="${total}"><span>${t("К оплате", "To pay")}</span><b>${full != null ? `<s class="muted" style="font-size:.7em">${price(full)}</s>` : ""}<span>${total != null ? price(total) : "—"}</span></b></div>${renderCheckout(showEveningNote)}</div>`;
+    ${renderFulfillment()}${cards}${loyaltyCard(true)}${lines}${nutritionText}${savings}${preNote}<div class="total" data-cart-total="${total}"><span>${t("К оплате", "To pay")}</span><b><span>${total != null ? price(total) : "—"}</span>${full != null ? `<s class="muted" style="font-size:.7em">${price(full)}</s>` : ""}</b></div>${renderCheckout(showEveningNote)}</div>`;
 }
 
 function checkoutSchedule(c) {
@@ -3070,8 +3078,9 @@ document.addEventListener("click", async (e) => {
   if (d.quickAdd) {
     const item = findItem(d.quickAdd);
     if (!item || item.hidden || !itemAvailable(item)) return;
-    const variants = offeredVariants(item), v = variants[0];
-    if (variants.length !== 1 || item.flavors?.length || requiresFlavor(item.id) || isCakePreorder(v)
+    const variants = offeredVariants(item), slice = defaultSlice(item), v = slice || variants[0];
+    if ((!slice && variants.length !== 1) || item.flavors?.length || requiresFlavor(item.id) || isCakePreorder(v)
+      || (slice && (!available(item.id, null, slice) || !fits(item, slice, null, 1)))
       || needsIceAnswer(item.id, drinkTemperature(item.id, {})) || conflicts(v).length) {
       openItemDetail(item.id, b);
       return;

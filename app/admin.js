@@ -369,29 +369,34 @@ function clearWorkspace() {
 // Enable together with the server-side radius check after the test period.
 const REQUIRE_SHIFT_LOCATION = false;
 const timedRpc = (name, body) => boundedRequest(signal => authed("/rest/v1/rpc/" + name, { method: "POST", body, signal }));
-const shiftTime = new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Vladivostok", dateStyle: "short", timeStyle: "short" });
+const shiftTime = new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Vladivostok", dateStyle: "short", timeStyle: "medium" });
+const shiftClock = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Vladivostok", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 function durationText(seconds) {
-  const minutes = Math.floor(Math.max(0, seconds) / 60);
-  return Math.floor(minutes / 60) + " ч " + String(minutes % 60).padStart(2, "0") + " мин";
+  const whole = Math.floor(Math.max(0, seconds));
+  return [Math.floor(whole / 3600), Math.floor(whole / 60) % 60, whole % 60].map(n => String(n).padStart(2, "0")).join(":");
 }
 
 function renderShift() {
   const { data, busy, error } = S.shift;
   const active = Boolean(data?.active_id), disabled = busy ? "disabled" : "";
   const heading = active ? "Смена открыта" : data ? "Смена не открыта" : "Моя смена";
-  const since = active ? Math.max(0, (Date.parse(data.server_now) - Date.parse(data.started_at)) / 1000) : 0;
-  const busyLabel = busy === "open" ? "Проверяем местоположение…" : busy === "close" ? "Завершаем смену…" : "Проверяем смену…";
+  const clock = data?.server_now && shiftClock.format(new Date(data.server_now));
+  const outside = !active && clock && (clock < "08:30" || clock >= "21:00");
+  const since = active ? Math.max(0, (Date.parse(data.server_now) - Date.parse(data.counted_start || data.started_at)) / 1000) : 0;
+  const busyLabel = busy === "open" ? (REQUIRE_SHIFT_LOCATION ? "Проверяем местоположение…" : "Открываем смену…") : busy === "close" ? "Завершаем смену…" : "Проверяем смену…";
   const history = data?.history?.filter(row => row.ended_at) || [];
   return `<section class="shift">
     <h1>Моя смена</h1><p class="sub">${staffIdentity(S.session, S.role)}</p>
     <div class="card shift-actions">
       <strong class="${active ? "ok" : ""}">${heading}</strong>
-      ${active ? `<span>С ${shiftTime.format(new Date(data.started_at))} · ${durationText(since)}</span>` : ""}
+      ${active ? `<span>Начало · ${shiftTime.format(new Date(data.started_at))}</span>
+        <span>${clock < "09:00" ? "Учёт времени начнётся в 09:00" : "Отработано · " + durationText(since)}</span>`
+        : "<span>Открыть смену можно с 08:30. Часы учитываются с 09:00 до 21:00 по Владивостоку.</span>"}
       ${active && data.scheduled_end ? `<span>Смена завершится автоматически · ${shiftTime.format(new Date(data.scheduled_end))}</span>` : ""}
       ${busy ? `<span role="status">${busyLabel}</span>` : ""}
       ${error ? `<div class="error" role="alert">${esc(error)}</div>` : ""}
       ${!onShift() && data ? `${REQUIRE_SHIFT_LOCATION ? "<p>Для входа в смену нужно быть в радиусе 20 м от кофейни. Разрешите точную геолокацию. Место проверим один раз, без дальнейшего отслеживания.</p>" : ""}
-        <button class="btn" data-act="shift-open" ${disabled}>${active ? "Продолжить смену" : "Открыть смену"}</button>` : ""}
+        <button class="btn" data-act="shift-open" ${outside ? "disabled" : disabled}>${active ? "Продолжить смену" : "Открыть смену"}</button>` : ""}
       ${active ? `<button class="btn danger" data-act="shift-close" ${disabled}>Завершить смену</button>
         <span class="small">При выходе из аккаунта или переходе в меню гостя смена останется открытой.</span>` : ""}
       ${error || (data && !busy) ? `<button class="link" data-act="shift-refresh" ${disabled}>Обновить данные</button>` : ""}
@@ -400,7 +405,7 @@ function renderShift() {
     ${data ? `<div class="grid2">
       <div class="tile"><b>${durationText(data.today_seconds)}</b><span>Сегодня</span></div>
       <div class="tile"><b>${durationText(data.month_seconds)}</b><span>За месяц</span></div>
-    </div><span class="small">Время Владивостока. Учитывается текущая смена.</span>
+    </div><span class="small">Часы, минуты и секунды с учётом текущей смены. Первого числа начинается новый месяц учёта.</span>
     ${history.length ? `<h2>Последние смены</h2><ul class="intake-history">${history.map(row => `<li>
       <b>${durationText(row.seconds)}</b><br>${shiftTime.format(new Date(row.started_at))} — ${shiftTime.format(new Date(row.ended_at))}
     </li>`).join("")}</ul>` : ""}` : ""}
@@ -412,7 +417,7 @@ function shiftError(error) {
   if (text.includes("shift_device_busy")) return "На этом устройстве уже открыта смена другого сотрудника. Сначала нужно завершить её.";
   if (text.includes("shift_other_device")) return "Вы уже открыли смену на другом устройстве. Завершите её и откройте новую здесь.";
   if (text.includes("shift_device_required")) return "Не удалось определить устройство. Разрешите сайту сохранять данные и обновите страницу.";
-  if (text.includes("shift_closed")) return "Сегодня кофейня закрыта. Открыть смену нельзя.";
+  if (text.includes("shift_closed")) return "Смену можно открыть с 08:30 до 21:00 по Владивостоку.";
   if (REQUIRE_SHIFT_LOCATION) {
     if (text.includes("shift_too_far")) return "Вы слишком далеко от кофейни. Подойдите ближе, в радиус 20 м.";
     if (text.includes("shift_inaccurate")) return "Для входа нужна точность до 20 м. Включите точное местоположение и повторите попытку.";
@@ -473,7 +478,17 @@ function expireShift() {
 function scheduleShiftEnd(shift, data) {
   clearTimeout(shift.timer);
   shift.deadline = null;
-  if (!data.active_id || !data.scheduled_end) return;
+  if (!data.active_id) {
+    // Recheck at the boundary even if the screen was opened a few seconds early.
+    const now = Date.parse(data.server_now);
+    const localDay = new Date(now + 10 * 3600000).toISOString().slice(0, 10);
+    const opening = Date.parse(localDay + "T08:30:00+10:00");
+    const closing = Date.parse(localDay + "T21:00:00+10:00");
+    const next = now < opening ? opening : now < closing ? closing : opening + 86400000;
+    shift.timer = setTimeout(() => { if (shift === S.shift) void updateShift("read", true); }, next - now + 100);
+    return;
+  }
+  if (!data.scheduled_end) return;
   const remaining = Date.parse(data.scheduled_end) - Date.parse(data.server_now);
   if (!(remaining > 0)) throw new Error("shift_closed");
   shift.deadline = Date.now() + remaining;

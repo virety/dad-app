@@ -235,6 +235,13 @@
   .street-options button + button { border-top: 1px solid var(--hair); }
   .street-options button[aria-selected="true"], .street-options button:hover { background: var(--tint); }
   .favorite-toggle { position: fixed; top: calc(var(--safe-t) + 12px); right: 12px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--surface); box-shadow: 0 2px 10px rgba(0,0,0,.12); z-index: 31; }
+  .page:has(.favorites-title + .empty) {
+    min-height: 100vh; min-height: 100dvh; display: grid;
+    grid-template-rows: auto auto 1fr; padding-bottom: calc(132px + var(--safe-b));
+  }
+  .favorites-title + .empty { justify-content: center; padding: 18px 0; }
+  .favorites-title + .empty p { max-width: 32ch; align-self: center; line-height: 1.45; margin: 0 0 12px; }
+  .favorites-title + .empty b { margin: 0; }
   .favorites-title { font-size: min(11.8vw,46px); }
   .dish-row { position: relative; min-width: 0; }
   .dish-row .favorite-toggle { position: absolute; top: 10px; right: 10px; z-index: 1; }
@@ -524,6 +531,6 @@
 <script src="./common.js?v=2.0.32"></script>
 <script src="./avatar.js?v=2.0.21"></script>
 <script src="./addon-zh.js?v=2.0.27"></script>
-<script src="./menu.js?v=2.0.32"></script>
+<script src="./menu.js?v=2.0.33"></script>
 </body>
 </html>
