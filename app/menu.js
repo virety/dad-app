@@ -272,6 +272,7 @@ const sessionManager = createSessionManager(S, {
     S.history = [];
     if (["history", "details"].includes(S.tab)) S.tab = "account";
     S.profileEdit = null;
+    S.profileDetails = null;
     S.account.openIn = null;
     S.showHistory = S.olderBusy = S.olderEnd = false;
     S.olderOrders = [];
@@ -527,8 +528,8 @@ async function loadServer(missing = null, attempt = 0) {
 
 // ── Cart ────────────────────────────────────────────────────────────────────
 const omissionIds = (line) => Array.isArray(line.omissions) ? [...new Set(line.omissions.filter(id => typeof id === "string"))].sort() : [];
-const lineKey = (l) => JSON.stringify([l.id, l.amount, l.milk || null, l.flavor || null, l.addons || [], l.noSauce === true,
-  omissionIds(l), l.unit || null, l.temperature || null, l.diluteIce ?? null, l.noSyrup === true, l.replacementSyrup?.id || null]);
+const lineKey = (l) => JSON.stringify([l.id, l.amount, l.milk || null, l.flavor || null, [...(l.addons || [])].sort(), l.noSauce === true,
+  omissionIds(l), l.unit === "diameter" ? l.unit : null, l.temperature || null, l.diluteIce ?? null, l.noSyrup === true, l.replacementSyrup?.id || null]);
 const eligibleIngredients = (v) => Array.isArray(v?.removableIngredients) ? v.removableIngredients : [];
 const selectedIngredients = (v, selection) => {
   const ids = omissionIds(selection);
@@ -720,9 +721,19 @@ function draftVariant(item, draft) {
 // The controls repeat the exact recipe last chosen, without reordering the receipt.
 const touchedLines = new WeakMap();
 let touchOrder = 0;
-// Store recipes and quantities only. Recalculate stock and prices with the current menu on every visit.
-function readCart(session) {
-  const lines = store.get(cartKey(session), []);
+// Keep one durable revision and any unacknowledged mutation with the account's local draft.
+// An anonymous basket stays on this device. Only recipe choices travel to the server.
+let cartState, cartTimer, cartFlight;
+function sharedLines() {
+  return S.cart.map(line => {
+    const {id, amount, quantity, milk, flavor, addons, noSauce, omissions, temperature,
+      diluteIce, noSyrup, replacementSyrup} = line;
+    return {id, amount, quantity, milk, flavor, addons, noSauce, omissions, temperature,
+      diluteIce, noSyrup, replacementSyrup, unit: line.unit === "diameter" ? line.unit : undefined,
+      addedOrder: touchedLines.get(line)};
+  });
+}
+function unpackCart(lines) {
   if (!Array.isArray(lines)) return [];
   return lines.filter(l => typeof l?.id === "string" && Number.isInteger(l.quantity) && l.quantity > 0 && l.quantity <= 20)
     .map(({ item_comment, addedOrder, ...line }) => {
@@ -730,11 +741,33 @@ function readCart(session) {
         touchOrder = Math.max(touchOrder, addedOrder);
         touchedLines.set(line, addedOrder);
       }
+      // Native clients can omit empty arrays and use explicit units for ordinary portions.
+      if (line.unit !== "diameter") delete line.unit;
+      line.addons = (line.addons || []).slice().sort();
       return line;
     });
 }
+const cartSignature = lines => JSON.stringify(lines.map(l => [lineKey(l), l.quantity]));
+function loadCart(session) {
+  const raw = store.get(cartKey(session), []);
+  const saved = raw && Array.isArray(raw.lines) && Array.isArray(raw.base) ? raw : null;
+  cartState = saved ? {revision:saved.revision, epoch:saved.epoch, base:saved.base, pending:saved.pending}
+    : {revision:0, epoch:-1, base:[], pending:null};
+  S.cart = unpackCart(saved ? saved.lines : raw);
+}
+function persistCart(session = S.session) {
+  const lines = sharedLines();
+  store.set(cartKey(session), session?.id ? { ...cartState, lines } : lines.length ? lines : null);
+}
 function saveCart(session = S.session) {
-  store.set(cartKey(session), S.cart.length ? S.cart.map(l => ({ ...l, addedOrder: touchedLines.get(l) })) : null);
+  persistCart(session);
+  if (session?.id) scheduleCartSync(180);
+}
+function scheduleCartSync(ms = 0) {
+  clearTimeout(cartTimer);
+  cartTimer = setTimeout(() => {
+    if (S.session?.id && !S.checkout.busy) void synchronizeCart().catch(() => {});
+  }, ms);
 }
 function mergeServing(line) {
   const key = lineKey(line);
@@ -744,20 +777,102 @@ function mergeServing(line) {
   return same || line;
 }
 function restoreCart(session, anonymous) {
-  S.cart = readCart(session);
-  if (!session?.id || !anonymous.length) return;
-  // A signed-in session from the previous release may still have the unscoped draft.
-  const latest = anonymous.reduce((a, b) => (touchedLines.get(a) || 0) > (touchedLines.get(b) || 0) ? a : b);
-  let last;
-  for (const line of anonymous) {
-    const merged = mergeServing(line);
-    if (line === latest) last = merged;
+  clearTimeout(cartTimer);
+  cartFlight = null;
+  loadCart(session);
+  if (!session?.id) return;
+  if (anonymous.length) {
+    // The anonymous selection made immediately before login is new, even for a previously used account.
+    const latest = anonymous.reduce((a, b) => (touchedLines.get(a) || 0) > (touchedLines.get(b) || 0) ? a : b);
+    let last;
+    for (const line of anonymous) {
+      const merged = mergeServing(line);
+      if (line === latest) last = merged;
+    }
+    touchedLines.set(last, ++touchOrder);
+    persistCart(session);
+    store.set("cart", null);
   }
-  touchedLines.set(last, ++touchOrder);
-  saveCart(session);
-  store.set("cart", null);
+  scheduleCartSync();
 }
-restoreCart(S.session, S.session ? readCart(null) : []);
+
+// Replay only edits made while the server was answering. Never upload an old snapshot after checkout.
+function applyCartReply(reply, sent) {
+  const before = cartSignature(S.cart);
+  const changes = new Map();
+  function count(line, direction) {
+    const key = lineKey(line), change = changes.get(key) || {delta:0};
+    change.delta += direction * line.quantity;
+    change.line = line;
+    changes.set(key, change);
+  }
+  sent.forEach(l => count(l, -1));
+  S.cart.forEach(l => count(l, 1));
+  S.cart = unpackCart(reply.lines);
+  for (let {line, delta} of changes.values()) {
+    while (delta > 0) {
+      const quantity = Math.min(delta, 20);
+      mergeServing({...line, quantity});
+      delta -= quantity;
+    }
+    for (let i = S.cart.length - 1; i >= 0 && delta < 0; i--) {
+      if (lineKey(S.cart[i]) !== lineKey(line)) continue;
+      const removed = Math.min(-delta, S.cart[i].quantity);
+      S.cart[i].quantity -= removed;
+      if (!S.cart[i].quantity) S.cart.splice(i, 1);
+      delta += removed;
+    }
+  }
+  cartState = {revision:reply.revision, epoch:reply.epoch, base:reply.lines, pending:null};
+  persistCart();
+  if (cartSignature(S.cart) !== before && S.bundled && !S.checkout.busy) render();
+}
+function synchronizeCart() {
+  if (cartFlight) return cartFlight;
+  const account = S.session?.id, generation = sessionManager.generation;
+  const current = () => account && S.session?.id === account && generation === sessionManager.generation;
+  const run = async () => {
+    const access = await token();
+    if (!access || !current()) throw {code:"auth_unavailable"};
+    for (let pass = 0; pass < 3; pass++) {
+      if (!cartState.pending && cartSignature(S.cart) !== cartSignature(cartState.base)) {
+        cartState.pending = {p_revision:cartState.revision, p_epoch:cartState.epoch,
+          p_base:cartState.base, p_lines:sharedLines(), p_mutation:crypto.randomUUID()};
+        persistCart();
+      }
+      const request = cartState.pending, sent = request?.p_lines || sharedLines();
+      // A small edit can finish uploading even if the guest closes this tab.
+      const keepalive = !!request && new Blob([JSON.stringify(request)]).size < 60000;
+      let reply;
+      try {
+        reply = await boundedRequest(signal => api("/rest/v1/rpc/sync_cart",
+          {method:"POST", body:request || {}, token:access, signal, keepalive}));
+      } catch (error) {
+        if (current() && request && cartState.pending === request && /invalid_cart/.test(error.text)) {
+          cartState.pending = null;
+          persistCart();
+        }
+        throw error;
+      }
+      if (!current()) throw {code:"auth_unavailable"};
+      if (!Array.isArray(reply?.lines) || !Number.isSafeInteger(reply.revision) || !Number.isSafeInteger(reply.epoch))
+        throw {code:"auth_unavailable"};
+      if (reply.revision < cartState.revision) return;
+      // An order or clear on another device supersedes the entire offline draft,
+      // including further changes made while the first mutation awaited a retry.
+      const ownClear = request && reply.applied && !sent.length && reply.epoch === cartState.epoch + 1;
+      const obsolete = cartState.epoch >= 0 && reply.epoch > cartState.epoch && !ownClear;
+      if (request || reply.revision !== cartState.revision || cartState.epoch < 0)
+        applyCartReply(reply, obsolete ? sharedLines() : sent);
+      if (cartSignature(S.cart) === cartSignature(cartState.base)) return;
+    }
+    throw {code:"order_changed"};
+  };
+  const flight = run().finally(() => { if (cartFlight === flight) cartFlight = null; });
+  cartFlight = flight;
+  return flight;
+}
+restoreCart(S.session, S.session ? unpackCart(store.get("cart", [])) : []);
 
 function lastCartLine(id) {
   let last;
@@ -1023,10 +1138,10 @@ function milkDiff(item, amount, milk) {
 function unitPrice(l, r = resolve(l)) { const p = r && sortPrice(r.item, r.v, l.flavor, true); return p == null ? null : ownerOrder() ? 0 : p + addonsOf(l).reduce((s, a) => s + a.price, 0); }
 const cartTotal = () => { const ls = orderLines(); return ls.length && !S.cart.some(l => (S.structure || requiresFlavor(l.id) || l.id.startsWith("copy-")) && !resolve(l)) && ls.every(l => l.price != null) ? ls.reduce((a, l) => a + l.price * l.quantity, 0) : null; };
 /** The cart before promotions, when there is a discount in it. */
-function cartFullTotal() {
+function cartFullTotal(total = cartTotal()) {
   let sum = 0;
   for (const l of S.cart) { const r = resolve(l), p = r && fullSortPrice(r.item, r.v, l.flavor); if (p == null) return null; sum += (p + addonsOf(l).reduce((s, a) => s + a.price, 0)) * l.quantity; }
-  return sum !== cartTotal() ? sum : null;
+  return total != null && sum > total ? sum : null;
 }
 
 // ── SBP link with the exact sum (same as AppConfig.paymentLink) ─────────────
@@ -1336,10 +1451,11 @@ function floatingCart() {
   const n = cartCount();
   if (!n || S.tab === "order" || S.item || S.promoPostId) return "";
   const total = S.menu ? cartTotal() : null;
+  const full = total == null ? null : cartFullTotal(total);
   return `<div class="floating-cart" id="floating-cart">
     <button class="cart-open" data-tab="order" aria-live="polite">
       <span>${t("Ваш заказ", "Your order", "您的订单")}</span>
-      <b>${total == null ? cartUnits(n) : price(total)}</b>
+      <span class="cart-prices">${full == null ? "" : `<s>${price(full)}</s>`}<b>${total == null ? cartUnits(n) : price(total)}</b></span>
     </button>${quantityControls(lastCartLine(), n)}
   </div>`;
 }
@@ -1500,11 +1616,11 @@ function itemRow(item) {
 function topBar(right = "") {
   const home = S.tab === "menu";
   const previous = S.navigation.at(-1)?.tab || "menu";
-  if (["account", "order", "history", "details"].includes(S.tab)) {
+  if (["account", "order", "history", "details", "favorites"].includes(S.tab)) {
     return `<header class="top page-nav"><button class="back" aria-label="${t("Назад", "Back", "返回")}" data-tab="${previous}" data-back="true">
       <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
       <span>Dreams and Dreamers</span>${right || (S.tab === "account" ? menuShortcuts() : "")}</header>
-      ${S.tab === "order" ? activeOrderShortcut() : ""}`;
+      ${["order", "favorites"].includes(S.tab) ? activeOrderShortcut() : ""}`;
   }
   const back = home ? "" : `<button class="back" data-tab="${previous}" data-back="true">← ${t("Назад", "Back", "返回")}</button>`;
   return `<div class="top${home ? " home shortcuts" : ""}">${back}${right || menuShortcuts()}</div>${S.tab === "account" ? "" : activeOrderShortcut()}`;
@@ -1525,7 +1641,7 @@ function renderFavorites() {
   return `<div class="page wide">${topBar()}<h1 class="favorites-title">${favoritesTitle()}</h1>
     ${items.length ? `<div class="items">${items.map(itemRow).join("")}</div>` : `<div class="empty stack">
       <b>${t("Здесь пока пусто", "No favorites yet", "还没有收藏")}</b>
-      <p>${t("Нажмите на сердечко в карточке блюда или напитка.", "Tap the heart on a dish or drink to save it.", "点按餐品或饮料上的爱心即可收藏。")}</p>
+      <p>${t("Нажмите «сердечко» у блюда или напитка, чтобы сохранить его.", "Tap the heart on a dish or drink to save it.", "点按餐品或饮料上的爱心即可收藏。")}</p>
       ${goToMenu()}</div>`}</div>`;
 }
 
@@ -1924,8 +2040,118 @@ function notificationSettings() {
       `<p class="note">${t("Уведомления недоступны в этом браузере.", "Notifications are unavailable in this browser.", "此浏览器不支持通知。")}</p>`}</div>
   </section>`;
 }
+// The optional contact email never replaces the address used by Auth.
+async function loadProfileDetails() {
+  if (!S.session || S.profileDetails?.loading) return;
+  const state = S.profileDetails = { loading: true };
+  try {
+    const access = await token();
+    if (!access || state !== S.profileDetails) throw new Error();
+    const info = await boundedRequest(signal => rpc("my_profile_details", {}, access, signal));
+    if (state !== S.profileDetails) return;
+    if (!info || Array.isArray(info)) throw new Error();
+    S.profileDetails = info;
+  } catch {
+    if (state !== S.profileDetails) return;
+    S.profileDetails = { failed: true };
+  }
+  if (S.tab === "details") render();
+}
+
+function optionalProfileFields() {
+  const info = S.profileDetails, edit = S.profileEdit;
+  if (edit && edit.field !== "personal") return "";
+  if (!info || info.loading) return '<p class="muted" role="status">…</p>';
+  if (info.failed) return `<button class="link" data-act="retry-details">${t("Загрузить данные ещё раз", "Retry loading details", "重新加载资料")}</button>`;
+  const email = t("Почта", "Email", "电子邮箱"), gender = t("Пол", "Gender", "性别"), birth = t("Дата рождения", "Date of birth", "出生日期");
+  const options = [["",t("Не указан", "Not specified", "未指定")], ["male", t("Мужской", "Male", "男")], ["female", t("Женский", "Female", "女")]];
+  if (!edit) {
+    const date = info.birth_date && new Date(info.birth_date + "T00:00:00").toLocaleDateString(S.lang);
+    return [[email, info.email, "email"], [gender, options.find(([v]) => v && v === info.gender)?.[1], "gender"], [birth, date, "birth_date"]]
+      .map(([label, value, field]) => `<button type="button" class="row account-edit" data-act="edit-personal" data-field="${field}">
+        ${label}<b class="${value ? "" : "muted"}">${esc(value || t("Указать", "Add", "添加"))}</b></button>`).join("");
+  }
+  const disabled = edit.busy ? "disabled" : "";
+  return `<form class="profile-editor stack" id="personal-fields">
+    <p class="note">${t("Все поля необязательны. Почта для связи не меняет способ входа.", "All fields are optional. A contact email does not change how you sign in.", "以下信息均为选填，联系邮箱不会更改登录方式。")}</p>
+    <label>${email}<input class="field" type="email" name="email" id="contact-email" autocomplete="email" maxlength="254" value="${esc(edit.email)}" ${disabled}></label>
+    <label>${gender}<select class="field" name="gender" id="contact-gender" ${disabled}>
+      ${options.map(([value, text]) => `<option value="${value}" ${edit.gender === value ? "selected" : ""}>${text}</option>`).join("")}</select></label>
+    <label>${birth}<input class="field" type="date" name="birth_date" id="contact-birth_date" autocomplete="bday"
+      min="1900-01-01" max="${local().toISOString().slice(0,10)}" value="${esc(edit.birth_date)}" ${disabled}></label>
+    ${profileActions(edit, t("Сохранить", "Save", "保存"))}</form>`;
+}
+
+function profileActions(edit, label) {
+  const disabled = edit.busy ? "disabled" : "";
+  return `${edit.error ? `<p class="warn" role="alert">${esc(edit.error)}</p>` : ""}
+    <button class="btn" type="submit" ${disabled}>${edit.busy ? "…" : label}</button>
+    <button class="link" type="button" data-act="profile-cancel" ${disabled}>${t("Отмена", "Cancel", "取消")}</button>`;
+}
+
+function deleteAccountForm() {
+  if (S.role || !guestPhone()) return "";
+  const edit = S.profileEdit, label = t("Удалить аккаунт", "Delete account", "删除账户");
+  if (!edit) return `<button class="link warn delete-account" data-act="edit-delete">${label}</button>`;
+  if (edit.field !== "delete") return "";
+  return `<form class="profile-editor stack" id="delete-account">
+    <strong>${t("Удалить аккаунт навсегда?", "Permanently delete account?", "永久删除账户？")}</strong>
+    <p class="note">${t("Профиль, скидка и корзина будут удалены. Доступ к истории заказов восстановить не получится.",
+       "Your profile, discount and cart will be removed. You cannot recover access to your order history.", "个人资料、折扣和购物车将被删除，无法恢复订单历史。")}</p>
+    <label>${t("Текущий пароль", "Current password", "当前密码")}
+      <input class="field" type="password" id="delete-password" autocomplete="current-password" required ${edit.busy ? "disabled" : ""}></label>
+    <label class="delete-consent"><input type="checkbox" id="delete-confirm" required ${edit.confirmed ? "checked" : ""} ${edit.busy ? "disabled" : ""}>
+      ${t("Понимаю, что отменить удаление нельзя", "I understand this cannot be undone", "我了解此操作无法撤销")}</label>
+    ${profileActions(edit, label)}</form>`;
+}
+
+async function submitAccountForm(form) {
+  const edit = S.profileEdit, account = S.session;
+  if (!edit || edit.busy || !account || S.tab !== "details") return;
+  const deleting = form.id === "delete-account";
+  if (edit.field !== (deleting ? "delete" : "personal")) return;
+  const current = () => S.profileEdit === edit && S.session?.id === account.id;
+  const body = deleting
+    ? { p_password: form.querySelector("#delete-password").value, p_confirm: form.querySelector("#delete-confirm").checked }
+    : { p_email: edit.email.trim() || null, p_gender: edit.gender || null, p_birth_date: edit.birth_date || null };
+  if (deleting && (!body.p_password || !body.p_confirm)) return;
+  if (deleting) form.querySelector("#delete-password").value = "";
+  edit.busy = true; edit.error = ""; render();
+  try {
+    const access = await token();
+    if (!access || !current()) throw new Error();
+    const result = await boundedRequest(signal => rpc(deleting ? "delete_my_account" : "save_profile_details", body, access, signal));
+    if (!current()) return;
+    if (deleting) {
+      if (result !== true) throw new Error();
+      saveSession(null);
+      store.set(cartKey(account), null);
+      S.account.name = S.account.phone = "";
+      S.navigation = []; S.tab = "menu";
+      window.scrollTo(0, 0);
+    } else {
+      if (!result || Array.isArray(result)) throw new Error();
+      S.profileDetails = result;
+    }
+    S.profileEdit = null;
+    render();
+    toast(deleting ? t("Аккаунт удалён", "Account deleted", "账户已删除") : t("Данные сохранены", "Details saved", "资料已保存"));
+  } catch (error) {
+    if (!current()) return;
+    const message = error.text || "";
+    edit.error = /incorrect_password/.test(message) ? t("Неверный пароль", "Incorrect password", "密码错误")
+      : /active_orders/.test(message) ? t("Дождитесь завершения всех заказов.", "Wait until all orders are complete.", "请等待所有订单完成。")
+      : /staff_account/.test(message) ? t("Для удаления рабочего аккаунта обратитесь к владельцу.", "Ask the owner about closing a staff account.", "请联系店主注销员工账户。")
+      : /invalid_email/.test(message) ? t("Проверьте адрес почты.", "Check your email address.", "请检查邮箱地址。")
+      : /invalid_birth_date/.test(message) ? t("Проверьте дату рождения.", "Check your date of birth.", "请检查出生日期。")
+      : t("Не удалось выполнить запрос. Попробуйте ещё раз.", "Request failed. Please try again.", "操作失败，请重试。");
+    edit.busy = false; edit.confirmed = false; render();
+  }
+}
+
 function profileEditor() {
   const edit = S.profileEdit;
+  if (edit && !["name", "password"].includes(edit.field)) return "";
   if (!edit) return `<button class="row account-edit" data-act="edit-name" aria-label="${t("Изменить имя", "Edit name", "修改姓名")}">
     ${t("Имя", "Name", "姓名")}<b>${esc(S.session.name || t("Изменить имя", "Edit name", "修改姓名"))}</b></button>
     <button class="row account-edit" data-act="edit-password">${t("Изменить пароль", "Change password", "修改密码")}</button>`;
@@ -2011,6 +2237,11 @@ async function saveProfileEdit() {
 }
 
 document.addEventListener("submit", event => {
+  if (["personal-fields", "delete-account"].includes(event.target.id)) {
+    event.preventDefault();
+    void submitAccountForm(event.target);
+    return;
+  }
   if (event.target.id !== "profile-editor") return;
   event.preventDefault();
   void saveProfileEdit();
@@ -2027,7 +2258,7 @@ function renderAccount() {
   const history = personalCheckout() ? `<button class="row history-link" data-tab="history">${t("Мои заказы", "My orders", "我的订单")}<span aria-hidden="true">›</span></button>` : "";
   const mode = S.role ? `<button class="btn line" data-act="switch-mode">${t("Сменить режим", "Switch mode", "切换模式")}</button>` : "";
   return `${header}${guestPhone() && avatar?.row() || ""}
-    ${loyaltyCard()}<button class="row history-link" data-tab="details">${t("Аккаунт", "Account", "账户")}<span aria-hidden="true">›</span></button>
+    ${loyaltyCard()}<button class="row history-link" data-tab="details">${esc(S.session.name?.trim() || t("Мой аккаунт", "My account", "我的账户"))}<span aria-hidden="true">›</span></button>
     ${history}${mode}${preferences}
     ${documents}<button class="link warn" data-act="signout">${t("Выйти", "Sign out", "退出登录")}</button></div>`;
 }
@@ -2040,7 +2271,7 @@ function renderDetails() {
       <div><span>${phone ? t("Телефон", "Phone", "电话") : t("Логин", "Login", "用户名")}</span>
         <b>${esc(phone ? phoneText(phone) : S.session.email?.split("@")[0])}</b></div>
     </div>
-    ${profileEditor()}</div>`;
+    ${profileEditor()}${optionalProfileFields()}${deleteAccountForm()}</div>`;
 }
 
 function renderHistory() {
@@ -2201,7 +2432,7 @@ function renderCart() {
     <div class="empty stack"><b>${t("Заказ пуст", "Your order is empty", "订单为空")}</b>
       ${goToMenu()}
       ${favoriteItems().length ? `<button class="btn" data-tab="favorites">${t("Выбрать из избранного", "Choose from favorites", "从收藏中选择")}</button>` : ""}</div></div>`;
-  const pre = preorderCart(), total = cartTotal(), full = cartFullTotal();
+  const pre = preorderCart(), total = cartTotal(), full = cartFullTotal(total);
   const savings = cartSavings();
   const showEveningNote = pre && eveningPreorderNotice();
   const preNote = showEveningNote ? `<p class="preorder-note" role="status">${savings
@@ -2225,6 +2456,9 @@ function renderCart() {
       <button class="link" data-remove-diameter="${i}">${t("Убрать", "Remove")}</button></div>` : "";
     const f = r.item.flavors?.find(f => f.id === l.flavor);
     const p = unitPrice(l, r), extras = addonsOf(l), discount = promoFor(r.item, true);
+    const regular = fullSortPrice(r.item, r.v, l.flavor);
+    const before = regular == null ? null : regular + extras.reduce((sum, a) => sum + a.price, 0);
+    const reduced = discount && p != null && before > p;
     const preparation = drinkSummary(l);
     const portion = portionLabel(r.v, f ?? r.v, excludedComponents(r.v, l));
     const details = [isCakePreorder(r.v) ? portion + t(" · предзаказ", " · pre-order") : r.v.unit === "pc" && !servingGrams(r.v, f) ? null : portion, r.v.milk && r.v.milk !== "regular" ? MILKS[r.v.milk][S.lang === "ru" ? 0 : 1] : null, f ? L(f.name) : null].filter(Boolean).join(" · ");
@@ -2238,7 +2472,8 @@ function renderCart() {
       ${missingKitchenAddon(l) ? `<span class="out">${t("Добавка недоступна. Удалите блюдо и выберите добавки заново.", "An extra is unavailable. Remove this dish and choose again.", "配菜已售罄，请移除此菜品并重新选择。")}</span>` : ""}
       ${cartPreparationChanged(l, r.v) ? `<span class="out">${t("Состав изменился. Добавьте позицию заново.", "The recipe has changed. Add the item again.")}</span>` : ""}
       ${ok ? (over.has(lineKey(l)) ? `<span class="out">${t("Уменьшите количество", "Reduce quantity")}</span>` : "") : `<span class="out">${t("Нет в наличии", "Out of stock")}</span>`}
-      <span class="line-cost">${discount && p != null ? `<span class="pct">−${discount.percent}%</span>` : ""}${p != null && l.quantity > 1 ? `<span>${price(p)} × ${l.quantity}</span>` : ""}
+      <span class="line-cost">${reduced ? `<span class="pct">−${discount.percent}%</span>` : ""}${p != null && l.quantity > 1 ? `<span>${price(p)} × ${l.quantity}</span>` : ""}
+        ${reduced ? `<s class="muted">${price(before * l.quantity)}</s>` : ""}
         <b class="price">${p == null ? "—" : price(p * l.quantity)}</b></span></span></button>
       <div class="qty"><button data-dec="${i}" aria-label="${t("Уменьшить", "Decrease", "减少")} · ${esc(L(r.item.name))}">−</button><span>${l.quantity}</span><button data-inc="${i}" aria-label="${t("Увеличить", "Increase", "增加")} · ${esc(L(r.item.name))}">+</button></div></div>`;
   }).join("");
@@ -2690,6 +2925,9 @@ const onField = (e) => {
     if (e.target.value !== S.account.phone) e.target.value = S.account.phone;
   }
   else if (id === "profile-name" && S.profileEdit?.field === "name") S.profileEdit.name = v;
+  else if (["contact-email", "contact-gender", "contact-birth_date"].includes(id) && S.profileEdit?.field === "personal")
+    S.profileEdit[e.target.name] = v;
+  else if (id === "delete-confirm" && S.profileEdit?.field === "delete") S.profileEdit.confirmed = e.target.checked;
   else if (id === "a-name") { S.account.name = v; render(); }
   else if (id === "a-pass") render();
   else if (id === "c-comment") { S.checkout.comment = v; }
@@ -2776,6 +3014,7 @@ document.addEventListener("click", async (e) => {
   }
   if (d.deliveryStreet) { chooseDeliveryStreet(d.deliveryStreet); return; }
   if (d.tab) {
+    if (S.profileEdit?.busy) return;
     const back = d.back && S.navigation.pop();
     if (!back && d.tab === "menu") S.navigation = [];
     else if (!back && d.tab !== S.tab) S.navigation.push({ tab: S.tab, y: pageScrollBeforeSheet ?? window.scrollY });
@@ -2788,7 +3027,8 @@ document.addEventListener("click", async (e) => {
     if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
     if (d.tab !== "history") S.showHistory = false;
     if (d.tab === "history") void refreshMyOrders().then(() => { if (S.tab === "history") render(); });
-    if (d.tab === "order") { S.viewing = false; S.pay = null; }
+    if (d.tab === "details") void loadProfileDetails();
+    if (d.tab === "order") { S.viewing = false; S.pay = null; scheduleCartSync(); }
     S.tab = d.tab; S.item = null; S.extras = null; S.promoPostId = null; render(); window.scrollTo(0, back?.y || 0);
     if (["order","account"].includes(d.tab) && !S.checkout.busy) void refreshDiscount();
     if (d.tab === "account") {
@@ -2814,6 +3054,17 @@ document.addEventListener("click", async (e) => {
     if (!S.favorites.delete(d.favorite)) S.favorites.add(d.favorite);
     store.set("favorites", [...S.favorites]);
     render();
+    if (S.favorites.has(d.favorite) && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const heart = document.querySelector(`[data-favorite="${CSS.escape(d.favorite)}"][aria-pressed="true"]`);
+      heart?.querySelector("svg")?.animate?.([
+        {transform:"scale(.78)"}, {transform:"scale(1.32) rotate(-7deg)",offset:.38},
+        {transform:"scale(.95) rotate(3deg)",offset:.74}, {transform:"scale(1)"}
+      ], {duration:470, easing:"ease-in-out"});
+      heart?.animate?.([
+        {boxShadow:"0 0 0 0 currentColor", opacity:1},
+        {boxShadow:"0 0 0 9px transparent", opacity:1}
+      ], {duration:520, easing:"ease-out"});
+    }
     return;
   }
   if (d.quickAdd) {
@@ -3074,11 +3325,16 @@ document.addEventListener("click", async (e) => {
       }
       a.busy = false; render(); break;
     }
-    case "edit-name": case "edit-password":
+    case "retry-details": void loadProfileDetails(); break;
+    case "edit-personal": case "edit-delete": case "edit-name": case "edit-password":
       if (!S.session || S.profileEdit || S.tab !== "details") break;
       S.profileEdit = { field: d.act.slice(5), name: S.session.name || "", busy: false, error: "" };
+      if (d.act === "edit-personal") {
+        const info = S.profileDetails;
+        Object.assign(S.profileEdit, { email: info.email || "", gender: info.gender || "", birth_date: info.birth_date || "" });
+      }
       render();
-      document.querySelector("#profile-editor input")?.focus();
+      (document.getElementById("contact-" + d.field) || document.querySelector(".profile-editor input"))?.focus();
       break;
     case "profile-cancel":
       if (!S.profileEdit?.busy) { S.profileEdit = null; render(); }
@@ -3092,10 +3348,14 @@ document.addEventListener("click", async (e) => {
       const delivery = isDeliveryCheckout(c), address = delivery ? deliveryAddressText(c.address) : "";
       if ((pre && !slot) || (delivery && (!address || deliveryAddressTooLong(address)))) { render(); break; }
       const displayed = document.querySelector("[data-cart-total]")?.dataset.cartTotal;
+      const reviewed = cartSignature(S.cart);
       c.busy = true; c.error = null; render();
       const payment = ownerOrder() ? "card" : usesQrPayment(c) ? "sbp_early" : c.payment;
       const generation = sessionManager.generation;
       try {
+        await synchronizeCart();
+        if (generation !== sessionManager.generation) break;
+        if (reviewed !== cartSignature(S.cart)) throw {code:"order_changed"};
         await Promise.all([refreshFlavorsForOrder(), refreshDiscount(true)]);
         if (generation !== sessionManager.generation) break;
         if (!personalCheckout() || pre !== preorderCart() || displayed !== String(cartTotal())) {
@@ -3107,20 +3367,18 @@ document.addEventListener("click", async (e) => {
         const tk = await token();
         if (!tk) throw Object.assign(new Error(), { code: S.session ? "auth_unavailable" : "login_required" });
         if (generation !== sessionManager.generation) break;
-        const submitted = new Map(S.cart.map(line => [line, line.quantity]));
-        const rows = await rpc("place_order", { p_name: checkoutName(), p_comment: c.comment.trim(), p_takeaway: c.fulfillment !== "dinein",
+        if (reviewed !== cartSignature(S.cart) || reviewed !== cartSignature(cartState.base)) throw {code:"order_changed"};
+        const submitted = sharedLines();
+        const rows = await rpc("place_cart_order", { p_cart_revision: cartState.revision, p_name: checkoutName(), p_comment: c.comment.trim(), p_takeaway: c.fulfillment !== "dinein",
           p_items: orderLines(), p_payment: payment, p_pickup_at: slot ? fromLocal(slot).toISOString() : null, p_phone: "",
           ...(address ? { p_address: address } : {}) }, tk);
         if (generation !== sessionManager.generation) break;
         const { id, token: orderToken } = rows[0];
         if (!id || !orderToken) throw new Error("Missing order receipt");
         setRef({ id, token: orderToken });
-        // Keep servings added while waiting for confirmation.
-        S.cart = S.cart.filter(line => {
-          line.quantity -= submitted.get(line) || 0;
-          return line.quantity > 0;
-        });
-        saveCart(); c.comment = ""; c.slot = null; c.sbpEarlyAccess = c.prepayRequired = false;
+        applyCartReply({lines:[], revision:rows[0].cart_revision, epoch:rows[0].cart_epoch}, submitted);
+        if (S.cart.length) void synchronizeCart().catch(() => {});
+        c.comment = ""; c.slot = null; c.sbpEarlyAccess = c.prepayRequired = false;
         await refreshMyOrder();
         S.pay = payment === "sbp_early" && S.myOrder?.id === id && canPayEarly(S.myOrder) ? true : null;
       } catch (err) {
@@ -3131,7 +3389,11 @@ document.addEventListener("click", async (e) => {
         if (err.code === "bad_time" || err.code === "cake_preorder_too_soon") c.slot = null;
         if (err.code === "login_required") { saveSession(null); c.sbpEarlyAccess = c.prepayRequired = false; }
         if (err.code === "prepay_required" && payment !== "sbp_early" && S.cart.length) c.prepayRequired = true;
-        else c.error = errorText(err);
+        else if (err.code === "order_changed") {
+          c.error = t("Корзина изменилась. Проверьте состав и сумму перед отправкой.",
+            "Your cart changed. Review the items and total before ordering.", "购物车已更新，请确认商品和总价后再下单。");
+          scheduleCartSync();
+        } else c.error = errorText(err);
       }
       c.busy = false; render(); break;
     }
@@ -3205,7 +3467,7 @@ document.addEventListener("click", async (e) => {
   render();
   window.addEventListener("storage", event => {
     if (event.key === cartKey(S.session) && !S.checkout.busy) {
-      S.cart = readCart(S.session);
+      loadCart(S.session);
       render();
       return;
     }
@@ -3261,6 +3523,16 @@ document.addEventListener("click", async (e) => {
     merge();
     openInitialItem();
     render();
+  });
+  setInterval(() => { if (!document.hidden && S.session) scheduleCartSync(); }, 8000);
+  for (const event of ["online", "pageshow", "focus"]) window.addEventListener(event, () => scheduleCartSync());
+  const flushCart = () => {
+    if (S.session?.id && !S.checkout.busy && (cartState.pending || cartSignature(S.cart) !== cartSignature(cartState.base)))
+      void synchronizeCart().catch(() => {});
+  };
+  window.addEventListener("pagehide", flushCart);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) flushCart(); else scheduleCartSync();
   });
   // Keep the order status, stop-list and prices fresh while the page is open.
   setInterval(() => {

@@ -53,12 +53,12 @@
     </main>`;
   }
 
-  async function request(path, { method = "GET", body, token, prefer, raw, type, extra, signal } = {}) {
+  async function request(path, { method = "GET", body, token, prefer, raw, type, extra, signal, keepalive = false } = {}) {
     const headers = { apikey: SUPABASE_KEY, Authorization: "Bearer " + (token || SUPABASE_KEY), ...extra };
     if (body !== undefined) headers["Content-Type"] = type || "application/json";
     if (prefer) headers.Prefer = prefer;
     const response = await fetch(SUPABASE_URL + path, {
-      method, headers, cache: "no-store", signal,
+      method, headers, cache: "no-store", signal, keepalive,
       body: body === undefined || raw ? body : JSON.stringify(body),
     });
     const text = await response.text();
