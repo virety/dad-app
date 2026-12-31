@@ -4,6 +4,7 @@ if (!window.DADWeb) {
 }
 const { GUEST_DOMAIN, store, esc, productText, request, boundedRequest, parseSession, authUnavailable,
   createSessionManager, createPhotoIndex, photoImage, syncPhotos, isStaffRole } = window.DADWeb;
+const WEB_VERSION = document.currentScript?.src && new URL(document.currentScript.src).searchParams.get("v");
 const PAYMENT_LINK = "https://qr.nspk.ru/AS1A004NVTEA9DA38MN8FKC20JTOR7HR?type=01&bank=100000000008&crc=3012";
 // Opening hours from Monday, null for a day off; the owner changes them in the app (settings 'hours').
 const DEFAULT_HOURS = [0, 1, 2, 3, 4, 5, 6].map(d => ({ open: "09:00", close: d === 4 || d === 5 ? "22:00" : "21:00" }));
@@ -92,9 +93,10 @@ const S = {
   session: store.get("session", null), myRef: store.get("myRef", null),
   guestMode: window.DADWeb.consumeMode("guest"), roleChecked: false,
   myOrder: null, history: [], item: null, pay: null,
-  checkout: { comment: "", later: false, day: 0, slot: null,
+  checkout: { comment: "", receiptEmail: null, later: false, day: 0, slot: null,
     fulfillment: "pickup", address: store.get("deliveryAddress", null) || migrateDeliveryAddress(store.get("address", "")),
     payment: store.get("payment", "card") === "cash" ? "cash" : "card", sbpEarlyAccess: false, prepayRequired: false, busy: false, error: null },
+  profileDetails: null, profileEdit: null,
   account: { mode: "signin", phone: "", name: "", busy: false, error: null, attempt: null },
   streets: [], streetPicker: { open: false, index: -1 },
   dessertPush: { registration: null, key: null, subscription: null, busy: false, issue: null, pendingItem: null },
@@ -121,8 +123,8 @@ const cakePreorderPrice = (id, variant, flavor) => {
 const offeredVariants = (item) => item.variants.filter(v => !isCakePreorder(v) || v.price != null
   || item.flavors?.some(f => cakePreorderPrice(item.id, v, f.id) != null));
 const isCut = (item) => item.variants.some(v => v.unit === "cut");
-// A quarter for those: guests take it most often.
-const defaultSlice = item => item.variants.find(v => v.unit === "cut" && v.amount === 4)
+// The bundled fallback has several cuts. Live counter entries usually have just one.
+const defaultSlice = item => item.variants.find(v => v.unit === "cut" && v.amount === (itemCategory(item.id) === "cream-cheese" ? 6 : 4))
   || item.variants.find(v => v.unit === "cut" && v.amount > 1);
 const defVariant = (item) => defaultSlice(item) || offeredVariants(item)[0];
 const kbju = (n) => n ? `${esc(n.kcal)} / ${fmt(n.protein)} / ${fmt(n.fat)} / ${fmt(n.carbs)}` : "";
@@ -248,7 +250,7 @@ async function api(path, options) {
   } catch (error) {
     if (typeof error.text !== "string") throw error;
     const unavailable = error.text.match(/unavailable:([\w,:-]+)/);
-    const message = error.text.match(/"message":"(closed|paused|bad_time|bad_phone|cake_preorder_required|cake_preorder_too_soon|insufficient_stock|delivery_preorder_only|delivery_paused|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/);
+    const message = error.text.match(/"message":"(closed|paused|bad_time|bad_phone|invalid_email|cake_preorder_required|cake_preorder_too_soon|insufficient_stock|delivery_preorder_only|delivery_paused|prepay_required|login_required|no_price|too_many|costs_more|pilot_pickup_only|pilot_counter_only|payment_expired|order_changed|sbp_unavailable|sbp_cancel_contact|omission_unavailable|diameter_unavailable)"/);
     error.code = unavailable ? "unavailable" : message?.[1] || String(error.status);
     if (unavailable) error.ids = unavailable[1].split(",");
     throw error;
@@ -267,14 +269,15 @@ const sessionManager = createSessionManager(S, {
       }
     }
     S.discount = null;
-    if (session) queueMicrotask(() => refreshDiscount());
+    if (session) queueMicrotask(() => { void refreshDiscount(); void loadProfileDetails(); });
     avatar?.reset();
     S.role = null;
     S.guestMode = S.roleChecked = false;
     S.history = [];
     if (["history", "details"].includes(S.tab)) S.tab = "account";
     S.profileEdit = null;
-    S.profileDetails = null;
+    S.profileDetails = profileFlight = null;
+    S.checkout.receiptEmail = null;
     S.account.openIn = null;
     S.showHistory = S.olderBusy = S.olderEnd = false;
     S.olderOrders = [];
@@ -759,6 +762,7 @@ function loadCart(session) {
 }
 function persistCart(session = S.session) {
   const lines = sharedLines();
+  if (!lines.length) S.checkout.receiptEmail = null;
   store.set(cartKey(session), session?.id ? { ...cartState, lines } : lines.length ? lines : null);
 }
 function saveCart(session = S.session) {
@@ -876,27 +880,43 @@ function synchronizeCart() {
 }
 restoreCart(S.session, S.session ? unpackCart(store.get("cart", [])) : []);
 
-function lastCartLine(id, slice) {
+function lastCartLine(id, key) {
   let last;
   for (const line of S.cart) {
     if (id && line.id !== id) continue;
-    if (slice && !plainSlice(line, slice)) continue;
+    if (key && lineKey(line) !== key) continue;
     if (!last || (touchedLines.get(line) || 0) >= (touchedLines.get(last) || 0)) last = line;
   }
   return last;
 }
-function plainSlice(line, slice) {
-  return line.amount === slice.amount && !isCakePreorder(line) && !line.flavor && !line.addons?.length
-    && !line.omissions?.length && !line.noSauce;
+// Menu "+" always picks a standard serving, independent of any customized order.
+function quickServing(item) {
+  const variants = offeredVariants(item);
+  const smallest = Math.min(...variants.filter(v => v.unit === "ml").map(v => v.amount));
+  const v = defaultSlice(item)
+    || variants.find(v => v.unit === "ml" && v.amount === smallest && (!v.milk || v.milk === "regular"))
+    || (variants.length === 1 && !["ml", "cut", "diameter"].includes(variants[0].unit) ? variants[0] : null);
+  if (!v) return null;
+  const matcha = catalogId(item.id) === "matcha-latte";
+  const flavor = item.flavors?.find(f => !f.hidden && (!matcha || f.id === "green") && available(item.id, f.id, v))?.id;
+  if (!flavor && (matcha || item.flavors?.length || requiresFlavor(item.id))) return null;
+  const selection = { diluteIce: false };
+  // Orange Bumble already includes caramel. For cherry it replaces the syrup for free.
+  if (catalogId(item.id) === "bumble-cherry") {
+    const caramel = replacementSyrups().find(a => [a.name, a.name_en].some(name => /^(карамель|caramel)$/iu.test(name?.trim())));
+    if (!caramel) return null;
+    selection.syrupId = caramel.id;
+  }
+  return { v, line: cartServing(item, v, 1, flavor, [], selection) };
 }
-function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
+function cartServing(item, v, quantity, flavor, addons, selection) {
   if (requiresFlavor(item.id) && !validFlavor(item, flavor)) return;
   const temperature = drinkTemperature(item.id, selection);
   const askIce = needsIceAnswer(item.id, temperature);
   if (askIce && typeof selection.diluteIce !== "boolean") return;
   const bumble = BUMBLE_SYRUPS.has(catalogId(item.id)), noSyrup = bumble && selection.noSyrup === true;
   const syrup = bumble && !noSyrup && replacementSyrups().find(a => a.id === selection.syrupId);
-  const line = { id: item.id, amount: v.amount, milk: v.milk || null, flavor: flavor || null, quantity, addons: [...new Set(addons)].sort(),
+  return { id: item.id, amount: v.amount, milk: v.milk || null, flavor: flavor || null, quantity, addons: [...new Set(addons)].sort(),
     ...(v.unit === "diameter" ? { unit: v.unit, name: item.name } : {}),
     ...(temperature ? { temperature } : {}),
     ...(askIce ? { diluteIce: selection.diluteIce } : {}),
@@ -904,6 +924,12 @@ function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
     ...(syrup ? { replacementSyrup: { id: syrup.id, name: syrup.name, name_en: syrup.name_en, name_zh: syrup.name_zh } } : {}),
     noSauce: selection.noSauce === true && !!v.removableSauce,
     omissions: selectedIngredients(v, selection).map(ingredient => ingredient.id) };
+}
+function addToCart(item, v, quantity, flavor, addons = [], selection = {}) {
+  return addServing(cartServing(item, v, quantity, flavor, addons, selection));
+}
+function addServing(line) {
+  if (!line) return;
   const added = mergeServing(line);
   saveCart();
   return added;
@@ -1604,9 +1630,11 @@ function itemRow(item) {
   const whole = isCut(item) ? item.variants.find(v => v.amount === 1) : null, wp = whole ? sortPrice(item, whole, null) : null;
   const meta = v.unit === "pc" ? (source?.nutritionWeightGrams ? portionLabel(v, source) : "") : sizes + (item.variants.some(v => v.milk) ? t(" · есть альт. молоко", " · plant milk available") : "");
   const favorite = S.tab === "favorites";
-  const slice = !item.flavors?.length && !requiresFlavor(item.id) && defaultSlice(item);
-  const line = !favorite && lastCartLine(item.id, slice);
-  const count = line && S.cart.reduce((sum, l) => sum + (l.id === item.id && (!slice || plainSlice(l, slice)) ? l.quantity : 0), 0);
+  const standard = !favorite && (isCut(item) || v.unit === "ml" || item.flavors?.length);
+  const serving = standard && quickServing(item);
+  const key = serving && lineKey(serving.line);
+  const line = !favorite && (!standard || key) && lastCartLine(item.id, key);
+  const count = line && S.cart.reduce((sum, l) => sum + (l.id === item.id && (!key || lineKey(l) === key) ? l.quantity : 0), 0);
   const action = favorite ? favoriteToggle(item) : line ? quantityControls(line, count) : !ok ? "" :
     `<button class="quick-add" data-quick-add="${esc(item.id)}" aria-label="${t("Добавить в корзину", "Add to cart", "加入购物车")} · ${esc(L(item.name))}">+</button>`;
   const fresh = S.freshItems.includes(item);
@@ -2050,44 +2078,59 @@ function notificationSettings() {
   </section>`;
 }
 // The optional contact email never replaces the address used by Auth.
-async function loadProfileDetails() {
-  if (!S.session || S.profileDetails?.loading) return;
-  const state = S.profileDetails = { loading: true };
-  try {
+let profileFlight = null;
+const profileFields = ["email", "gender", "birth_date"];
+const profileFieldLocked = key => ["gender", "birth_date"].includes(key) && !!S.profileDetails?.[key];
+const profileLockMessage = () => t("Пол и дату рождения можно указать только один раз. Пустые поля можно заполнить позже.",
+  "Gender and date of birth can each be set only once. You can fill in blank fields later.", "性别和出生日期只能各填写一次，留空的项目可稍后补充。");
+function loadProfileDetails() {
+  if (!S.session) return;
+  if (profileFlight) return profileFlight;
+  const flight = (async () => {
     const access = await token();
-    if (!access || state !== S.profileDetails) throw new Error();
+    if (!access || profileFlight !== flight) return;
     const info = await boundedRequest(signal => rpc("my_profile_details", {}, access, signal));
-    if (state !== S.profileDetails) return;
-    if (!info || Array.isArray(info)) throw new Error();
+    if (profileFlight !== flight || !info || typeof info !== "object" || Array.isArray(info)) return;
     S.profileDetails = info;
-  } catch {
-    if (state !== S.profileDetails) return;
-    S.profileDetails = { failed: true };
-  }
-  if (S.tab === "details") render();
+    const edit = S.profileEdit;
+    if (edit?.field === "personal") {
+      for (const key of profileFields) {
+        if (edit.dirty.has(key)) {
+          if (!profileFieldLocked(key)) continue;
+          if (edit[key] !== info[key]) edit.error = profileLockMessage();
+          edit.dirty.delete(key);
+        }
+        edit[key] = info[key] || "";
+      }
+    }
+    if (S.tab === "details" || (S.tab === "order" && !S.checkout.busy)) render();
+  })().catch(() => {
+    // Keep any known values; retry on next visit or before saving a new profile.
+  }).finally(() => { if (profileFlight === flight) profileFlight = null; });
+  return profileFlight = flight;
 }
 
 function optionalProfileFields() {
-  const info = S.profileDetails, edit = S.profileEdit;
+  const info = S.profileDetails || {}, edit = S.profileEdit;
   if (edit && edit.field !== "personal") return "";
-  if (!info || info.loading) return '<p class="muted" role="status">…</p>';
-  if (info.failed) return `<button class="link" data-act="retry-details">${t("Загрузить данные ещё раз", "Retry loading details", "重新加载资料")}</button>`;
   const email = t("Почта", "Email", "电子邮箱"), gender = t("Пол", "Gender", "性别"), birth = t("Дата рождения", "Date of birth", "出生日期");
   const options = [["",t("Не указан", "Not specified", "未指定")], ["male", t("Мужской", "Male", "男")], ["female", t("Женский", "Female", "女")]];
   if (!edit) {
     const date = info.birth_date && new Date(info.birth_date + "T00:00:00").toLocaleDateString(S.lang);
     return [[email, info.email, "email"], [gender, options.find(([v]) => v && v === info.gender)?.[1], "gender"], [birth, date, "birth_date"]]
-      .map(([label, value, field]) => `<button type="button" class="row account-edit" data-act="edit-personal" data-field="${field}">
+      .map(([label, value, field]) => profileFieldLocked(field)
+        ? `<div class="row account-edit">${label}<b>${esc(value)}</b></div>`
+        : `<button type="button" class="row account-edit" data-act="edit-personal" data-field="${field}">
         ${label}<b class="${value ? "" : "muted"}">${esc(value || t("Указать", "Add", "添加"))}</b></button>`).join("");
   }
   const disabled = edit.busy ? "disabled" : "";
   return `<form class="profile-editor stack" id="personal-fields">
-    <p class="note">${t("Все поля необязательны. Почта для связи не меняет способ входа.", "All fields are optional. A contact email does not change how you sign in.", "以下信息均为选填，联系邮箱不会更改登录方式。")}</p>
     <label>${email}<input class="field" type="email" name="email" id="contact-email" autocomplete="email" maxlength="254" value="${esc(edit.email)}" ${disabled}></label>
-    <label>${gender}<select class="field" name="gender" id="contact-gender" ${disabled}>
+    <label>${gender}<select class="field" name="gender" id="contact-gender" ${profileFieldLocked("gender") ? "disabled" : disabled}>
       ${options.map(([value, text]) => `<option value="${value}" ${edit.gender === value ? "selected" : ""}>${text}</option>`).join("")}</select></label>
     <label>${birth}<input class="field" type="date" name="birth_date" id="contact-birth_date" autocomplete="bday"
-      min="1900-01-01" max="${local().toISOString().slice(0,10)}" value="${esc(edit.birth_date)}" ${disabled}></label>
+      min="1900-01-01" max="${local().toISOString().slice(0,10)}" value="${esc(edit.birth_date)}" ${profileFieldLocked("birth_date") ? "disabled" : disabled}></label>
+    ${!edit.error && (!info.gender || !info.birth_date) ? `<div class="small">${profileLockMessage()}</div>` : ""}
     ${profileActions(edit, t("Сохранить", "Save", "保存"))}</form>`;
 }
 
@@ -2122,13 +2165,20 @@ async function submitAccountForm(form) {
   const current = () => S.profileEdit === edit && S.session?.id === account.id;
   const body = deleting
     ? { p_password: form.querySelector("#delete-password").value, p_confirm: form.querySelector("#delete-confirm").checked }
-    : { p_email: edit.email.trim() || null, p_gender: edit.gender || null, p_birth_date: edit.birth_date || null };
+    : {};
   if (deleting && (!body.p_password || !body.p_confirm)) return;
   if (deleting) form.querySelector("#delete-password").value = "";
   edit.busy = true; edit.error = ""; render();
   try {
     const access = await token();
     if (!access || !current()) throw new Error();
+    if (!deleting) {
+      // This RPC replaces all three fields. Never erase fields the guest has not edited.
+      if (profileFlight || !S.profileDetails) await loadProfileDetails();
+      if (!current() || !S.profileDetails || S.checkout.busy) throw new Error();
+      if (edit.error) { edit.busy = false; render(); return; }
+      Object.assign(body, { p_email: edit.email.trim() || null, p_gender: edit.gender || null, p_birth_date: edit.birth_date || null });
+    }
     const result = await boundedRequest(signal => rpc(deleting ? "delete_my_account" : "save_profile_details", body, access, signal));
     if (!current()) return;
     if (deleting) {
@@ -2140,7 +2190,9 @@ async function submitAccountForm(form) {
       window.scrollTo(0, 0);
     } else {
       if (!result || Array.isArray(result)) throw new Error();
+      profileFlight = null;
       S.profileDetails = result;
+      if (edit.dirty.has("email")) S.checkout.receiptEmail = null;
     }
     S.profileEdit = null;
     render();
@@ -2148,9 +2200,11 @@ async function submitAccountForm(form) {
   } catch (error) {
     if (!current()) return;
     const message = error.text || "";
+    if (/profile_field_locked/.test(message)) void loadProfileDetails();
     edit.error = /incorrect_password/.test(message) ? t("Неверный пароль", "Incorrect password", "密码错误")
       : /active_orders/.test(message) ? t("Дождитесь завершения всех заказов.", "Wait until all orders are complete.", "请等待所有订单完成。")
       : /staff_account/.test(message) ? t("Для удаления рабочего аккаунта обратитесь к владельцу.", "Ask the owner about closing a staff account.", "请联系店主注销员工账户。")
+      : /profile_field_locked/.test(message) ? profileLockMessage()
       : /invalid_email/.test(message) ? t("Проверьте адрес почты.", "Check your email address.", "请检查邮箱地址。")
       : /invalid_birth_date/.test(message) ? t("Проверьте дату рождения.", "Check your date of birth.", "请检查出生日期。")
       : t("Не удалось выполнить запрос. Попробуйте ещё раз.", "Request failed. Please try again.", "操作失败，请重试。");
@@ -2258,18 +2312,19 @@ document.addEventListener("submit", event => {
 
 function renderAccount() {
   const header = `<div class="page">${topBar()}<h1>${t("Профиль", "Profile", "个人资料")}</h1>`;
+  const version = WEB_VERSION ? `<small class="profile-version muted">${t("Версия", "Version", "版本")} ${esc(WEB_VERSION)}</small>` : "";
   const documents = `${privacyLink()}<a class="note" style="display:block;margin:12px 0;color:inherit" href="../terms.html" target="_blank" rel="noopener">${t("Условия заказа и контакты", "Ordering terms and contacts", "订购条款和联系方式")}</a>`;
   const preferences = activeOrderShortcut() + menuPreferences() + notificationSettings() + `<section class="cafe-contact">
     <h2 class="label">${t("Контакты кофейни", "Café contacts", "咖啡馆联系方式")}</h2>
     <p id="menu-hours" class="status ${isOpen() ? "" : "closed"}">${hoursStatus()}</p>
     <p class="status">${cafeLinks()}</p></section>`;
-  if (!S.session) return `${header}${accountEntry()}${preferences}${documents}</div>`;
+  if (!S.session) return `${header}${accountEntry()}${preferences}${documents}${version}</div>`;
   const history = personalCheckout() ? `<button class="row history-link" data-tab="history">${t("Мои заказы", "My orders", "我的订单")}<span aria-hidden="true">›</span></button>` : "";
   const mode = S.role ? `<button class="btn line" data-act="switch-mode">${t("Сменить режим", "Switch mode", "切换模式")}</button>` : "";
   return `${header}${guestPhone() && avatar?.row() || ""}
     ${loyaltyCard()}<button class="row history-link" data-tab="details">${esc(S.session.name?.trim() || t("Мой аккаунт", "My account", "我的账户"))}<span aria-hidden="true">›</span></button>
     ${history}${mode}${preferences}
-    ${documents}<button class="link warn" data-act="signout">${t("Выйти", "Sign out", "退出登录")}</button></div>`;
+    ${documents}<button class="link warn" data-act="signout">${t("Выйти", "Sign out", "退出登录")}</button>${version}</div>`;
 }
 
 function renderDetails() {
@@ -2529,6 +2584,10 @@ function renderDeliveryAddress(address) {
       <textarea class="field" id="c-details" rows="2" maxlength="${DELIVERY_ADDRESS_MAX}">${esc(address.details)}</textarea></div>`;
 }
 
+const checkoutPayment = c => ownerOrder() ? "card" : usesQrPayment(c) ? "sbp_early" : c.payment;
+const offersReceiptEmail = (payment, total) => payment === "card" && total > 0 && guestPhone() && !S.role;
+const receiptEmail = () => (S.checkout.receiptEmail ?? S.profileDetails?.email ?? "").trim();
+
 function renderCheckout(showEveningNote) {
   const c = S.checkout;
   const heading = `<div class="heading"><h2>${t("Оформление", "Checkout")}</h2></div>`;
@@ -2575,7 +2634,12 @@ function renderCheckout(showEveningNote) {
       return `<button class="chip ${selected ? "on" : ""}" data-pay="${p}" aria-pressed="${selected}">${PAYMENTS[p][S.lang === "ru" ? 0 : 1]}</button>`;
     }).join("")}</div>
     ${SHOW_OPTIONAL_SBP ? `<div class="wrap"><button class="chip ${c.sbpEarlyAccess ? "on" : ""}" data-pay="sbp" aria-pressed="${c.sbpEarlyAccess}">${t("СБП по QR · ранний доступ", "SBP by QR · early access")}</button></div>` : ""}`}
-    ${c.error ? `<div class="warn small" style="font-weight:600">${esc(c.error)}</div>` : ""}
+    ${offersReceiptEmail(checkoutPayment(c), total) ? `<div class="delivery-field">
+      <label for="c-receipt-email">${t("Электронная почта для чека", "Email for receipt", "收据电子邮箱")}</label>
+      <input class="field" id="c-receipt-email" type="email" autocomplete="email" autocapitalize="none" maxlength="254"
+        placeholder="${t("Необязательно", "Optional", "选填")}" value="${esc(receiptEmail())}" ${c.busy ? "disabled" : ""}>
+    </div>` : ""}
+    ${c.error ? `<div class="warn small" role="alert" style="font-weight:600">${esc(c.error)}</div>` : ""}
     <button class="btn${showEveningNote ? " preorder-no-offer" : ""}" data-act="place" ${ok && !c.busy ? "" : "disabled"}>${c.busy ? "…" : byQr ? t("Перейти к оплате по QR", "Continue to QR payment") : pre ? t("Оформить предзаказ", "Place pre-order") : t("Отправить заказ", "Place order")}</button>
     <div class="note ${reason ? "warn" : ""}">${reason || (delivery && !address ? t("Укажите улицу и дом.", "Enter the street and building.")
       : pre && !slot ? t("Выберите время, к которому приготовить заказ.", "Choose when to have the order ready.")
@@ -2722,7 +2786,8 @@ function render() {
     // photos are not loaded again and the QR stays drawn.
     const next = document.createElement("div"); next.id = "app"; next.innerHTML = html;
     morphdom($app, next, { onBeforeElUpdated: (from, to) =>
-      !(from === document.activeElement && ["INPUT", "TEXTAREA"].includes(from.tagName)) &&
+      !(from === document.activeElement && ["INPUT", "TEXTAREA"].includes(from.tagName)
+        && from.id !== "c-receipt-email" && !from.id.startsWith("contact-")) &&
       !(from.dataset.dishPhoto && from.dataset.dishPhoto === to.dataset.dishPhoto
         && from.alt === to.alt && from.className === to.className) &&
       !(from.id === "qr" && from.dataset.link === to.dataset.link) && !from.isEqualNode(to) });
@@ -2778,6 +2843,7 @@ const errorText = (e) => ({
   diameter_unavailable: t("Этот размер торта больше недоступен. Обновите меню и проверьте корзину.", "This cake size is no longer available. Refresh the menu and check your cart."),
   login_required: t("Войдите в аккаунт ещё раз", "Please sign in again"),
   auth_unavailable: t("Связь с сервером временно недоступна. Попробуйте ещё раз.", "The server is temporarily unavailable. Try again.", "服务器暂不可用，请重试。"),
+  invalid_email: t("Проверьте адрес электронной почты для чека.", "Check your receipt email address.", "请检查收据电子邮箱地址。"),
   no_price: t("У одной из позиций пока нет цены — обновите меню", "An item has no price yet — refresh the menu"),
   too_many: t("У вас уже три активных заказа. Дождитесь выдачи или отмените один из них.", "You already have three active orders. Pick up or cancel an order first."),
   costs_more: t("Замена дороже оплаченного — выберите другую позицию или доплатите на кассе", "The replacement costs more than you paid — pick another or pay the difference at the counter"),
@@ -2934,12 +3000,22 @@ const onField = (e) => {
     if (e.target.value !== S.account.phone) e.target.value = S.account.phone;
   }
   else if (id === "profile-name" && S.profileEdit?.field === "name") S.profileEdit.name = v;
-  else if (["contact-email", "contact-gender", "contact-birth_date"].includes(id) && S.profileEdit?.field === "personal")
+  else if (id === "contact-" + e.target.name && profileFields.includes(e.target.name) && S.profileEdit?.field === "personal") {
+    if (profileFieldLocked(e.target.name) || S.profileEdit.busy) return;
+    S.profileEdit.dirty.add(e.target.name);
     S.profileEdit[e.target.name] = v;
+  }
   else if (id === "delete-confirm" && S.profileEdit?.field === "delete") S.profileEdit.confirmed = e.target.checked;
   else if (id === "a-name") { S.account.name = v; render(); }
   else if (id === "a-pass") render();
   else if (id === "c-comment") { S.checkout.comment = v; }
+  else if (id === "c-receipt-email" && !S.checkout.busy) {
+    S.checkout.receiptEmail = v;
+    if (S.checkout.error === errorText({ code: "invalid_email" })) {
+      S.checkout.error = null;
+      render();
+    }
+  }
   else if (DELIVERY_FIELDS[id]) {
     const field = DELIVERY_FIELDS[id];
     if (S.checkout.address[field] === v) return;
@@ -3036,7 +3112,7 @@ document.addEventListener("click", async (e) => {
     if (d.tab === "menu" && S.tab === "menu") { S.query = ""; S.item = null; window.scrollTo(0, 0); }
     if (d.tab !== "history") S.showHistory = false;
     if (d.tab === "history") void refreshMyOrders().then(() => { if (S.tab === "history") render(); });
-    if (d.tab === "details") void loadProfileDetails();
+    if (d.tab === "details" || d.tab === "order") void loadProfileDetails();
     if (d.tab === "order") { S.viewing = false; S.pay = null; scheduleCartSync(); }
     S.tab = d.tab; S.item = null; S.extras = null; S.promoPostId = null; render(); window.scrollTo(0, back?.y || 0);
     if (["order","account"].includes(d.tab) && !S.checkout.busy) void refreshDiscount();
@@ -3079,19 +3155,18 @@ document.addEventListener("click", async (e) => {
   if (d.quickAdd) {
     const item = findItem(d.quickAdd);
     if (!item || item.hidden || !itemAvailable(item)) return;
-    const variants = offeredVariants(item), slice = defaultSlice(item), v = slice || variants[0];
-    if ((!slice && variants.length !== 1) || item.flavors?.length || requiresFlavor(item.id) || isCakePreorder(v)
-      || (slice && (!available(item.id, null, slice) || !fits(item, slice, null, 1)))
-      || needsIceAnswer(item.id, drinkTemperature(item.id, {})) || conflicts(v).length) {
+    const { v, line } = quickServing(item) || {};
+    if (!line || !available(item.id, line.flavor, v) || conflicts(v).length
+      || ((isCut(item) || line.flavor) && !fits(item, v, line.flavor, 1))) {
       openItemDetail(item.id, b);
       return;
     }
-    if (!fits(item, v, null, 1)) {
+    if (!fits(item, v, line.flavor, 1)) {
       toast(t("Все доступные порции уже в корзине", "All available servings are in your cart", "所有可用份数均已加入购物车"));
       return;
     }
     const flight = flightSource(b);
-    if (addToCart(item, v, 1, null)) {
+    if (addServing(line)) {
       c.error = null;
       render();
       flyToCart(flight);
@@ -3138,6 +3213,10 @@ document.addEventListener("click", async (e) => {
     if (!l || c.busy) return;
     if (d.inc) {
       const choice = resolve(l);
+      if (choice && b.closest(".dish-row") && conflicts(choice.v).length) {
+        openItemDetail(l.id, b);
+        return;
+      }
       if (l.quantity >= 20) return;
       if (!choice || !cartLineAvailable(l) || !fits(choice.item, choice.v, l.flavor, 1)) {
         toast(t("Больше порций сейчас недоступно", "No more servings available", "没有更多可用份数"));
@@ -3335,13 +3414,13 @@ document.addEventListener("click", async (e) => {
       }
       a.busy = false; render(); break;
     }
-    case "retry-details": void loadProfileDetails(); break;
     case "edit-personal": case "edit-delete": case "edit-name": case "edit-password":
       if (!S.session || S.profileEdit || S.tab !== "details") break;
+      if (d.act === "edit-personal" && profileFieldLocked(d.field)) break;
       S.profileEdit = { field: d.act.slice(5), name: S.session.name || "", busy: false, error: "" };
       if (d.act === "edit-personal") {
-        const info = S.profileDetails;
-        Object.assign(S.profileEdit, { email: info.email || "", gender: info.gender || "", birth_date: info.birth_date || "" });
+        S.profileEdit.dirty = new Set();
+        for (const key of profileFields) S.profileEdit[key] = S.profileDetails?.[key] || "";
       }
       render();
       (document.getElementById("contact-" + d.field) || document.querySelector(".profile-editor input"))?.focus();
@@ -3359,8 +3438,13 @@ document.addEventListener("click", async (e) => {
       if ((pre && !slot) || (delivery && (!address || deliveryAddressTooLong(address)))) { render(); break; }
       const displayed = document.querySelector("[data-cart-total]")?.dataset.cartTotal;
       const reviewed = cartSignature(S.cart);
+      const payment = checkoutPayment(c);
+      const email = offersReceiptEmail(payment, cartTotal()) ? receiptEmail() : "";
+      if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+        c.error = errorText({ code: "invalid_email" });
+        render(); document.getElementById("c-receipt-email")?.focus(); break;
+      }
       c.busy = true; c.error = null; render();
-      const payment = ownerOrder() ? "card" : usesQrPayment(c) ? "sbp_early" : c.payment;
       const generation = sessionManager.generation;
       try {
         await synchronizeCart();
@@ -3381,10 +3465,17 @@ document.addEventListener("click", async (e) => {
         const submitted = sharedLines();
         const rows = await rpc("place_cart_order", { p_cart_revision: cartState.revision, p_name: checkoutName(), p_comment: c.comment.trim(), p_takeaway: c.fulfillment !== "dinein",
           p_items: orderLines(), p_payment: payment, p_pickup_at: slot ? fromLocal(slot).toISOString() : null, p_phone: "",
-          ...(address ? { p_address: address } : {}) }, tk);
+          ...(email ? { p_receipt_email: email, p_address: null } : address ? { p_address: address } : {}) }, tk);
         if (generation !== sessionManager.generation) break;
         const { id, token: orderToken } = rows[0];
         if (!id || !orderToken) throw new Error("Missing order receipt");
+        if (email) {
+          // The order RPC also saved the address. Discard a read started before that write.
+          profileFlight = null;
+          if (S.profileDetails) S.profileDetails = { ...S.profileDetails, email };
+          else void loadProfileDetails();
+        }
+        c.receiptEmail = null;
         setRef({ id, token: orderToken });
         applyCartReply({lines:[], revision:rows[0].cart_revision, epoch:rows[0].cart_epoch}, submitted);
         if (S.cart.length) void synchronizeCart().catch(() => {});
@@ -3514,7 +3605,7 @@ document.addEventListener("click", async (e) => {
   void photoIndex.refresh();
   const server = loadServer();
   void refreshDiscount();
-  if (S.session) void checkStaffRole();
+  if (S.session) { void checkStaffRole(); void loadProfileDetails(); }
   void refreshMyOrder().then(() => { if (S.tab !== "menu" || S.myOrder) render(); });
   void loadPromoPosts().then(ok => { if (!ok) setTimeout(() => loadPromoPosts(20000), 2000); });
   let linkedOpened = false;
@@ -3523,7 +3614,7 @@ document.addEventListener("click", async (e) => {
     openLinkedItem(window.history.state?.dadItem || S.dessertPush.pendingItem || new URLSearchParams(location.search).get("item"));
     linkedOpened = Boolean(S.item);
   };
-  const menu = fetch("menu.json?v=2.0.27").then(r => r.json()).then(bundled => {
+  const menu = fetch("menu.json?v=2.0.35").then(r => r.json()).then(bundled => {
     S.bundled = bundled; merge();
     openInitialItem();
     render();

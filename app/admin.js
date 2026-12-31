@@ -136,7 +136,7 @@ async function loadAll() {
   const generation = sessionManager.generation;
   const read = (path) => boundedRequest(signal => api(path, { signal }));
   void photoIndex.refresh();
-  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.26", { signal }).then(r => r.json())).then(menu => {
+  const bundled = S.bundled ? Promise.resolve() : boundedRequest(signal => fetch("menu.json?v=2.0.35", { signal }).then(r => r.json())).then(menu => {
     S.bundled = menu;
     renderCatalogWhenIdle();
   });

@@ -17,7 +17,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
-<link rel="preload" href="menu.json?v=2.0.27" as="fetch" crossorigin>
+<link rel="preload" href="menu.json?v=2.0.35" as="fetch" crossorigin>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preconnect" href="https://dmuhzirtkdbklperdzrz.supabase.co" crossorigin>
 <link rel="preload" href="./previews/catalog.json?v=2.0.21" as="fetch" crossorigin>
@@ -321,8 +321,10 @@
   .welcome-actions .btn:last-child { flex-basis: 148px; color: inherit; background: transparent; border: 1.5px solid currentColor; }
   .row.account-edit { padding-block: 14px; font-size: 16px; }
   .account-edit b { margin-left: auto; overflow-wrap: anywhere; text-align: right; }
-  .account-edit::after { content: ""; width: 8px; height: 8px; flex: none; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); margin: 0 4px 0 auto; }
+  button.account-edit::after { content: ""; width: 8px; height: 8px; flex: none; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); margin: 0 4px 0 auto; }
   .account-edit:has(b)::after { margin-left: 0; }
+  .profile-version { display: block; margin-top: 24px; text-align: center; font-size: 13px; }
+  .profile-editor .field:disabled { opacity: 1; color: var(--muted); }
   .profile-editor { margin-block: 14px; padding: 16px; border-radius: 16px; background: var(--tint); }
   .profile-editor label { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
   .profile-editor .field { min-width: 0; color: inherit; font-family: inherit; }
@@ -530,6 +532,6 @@
 <script src="./common.js?v=2.0.32"></script>
 <script src="./avatar.js?v=2.0.21"></script>
 <script src="./addon-zh.js?v=2.0.27"></script>
-<script src="./menu.js?v=2.0.34"></script>
+<script src="./menu.js?v=2.0.35"></script>
 </body>
 </html>
